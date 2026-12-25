@@ -12,7 +12,7 @@ TEST(CtInt, Plaquette) { // NOLINT
   double const U    = 1.0;     // Density-density interaction
   double const t    = 1.0;     // Hopping
   double const mu   = U / 2.0; // Chemical Potential
-  double const beta = 100;     // Inverse temperature
+  double const beta = 10;     // Inverse temperature
 
   // --------- simulation parameters ----------
   int const n_cyc = 50;
@@ -66,8 +66,8 @@ TEST(CtInt, Plaquette) { // NOLINT
   alpha_t alpha(n_terms, 2, 2, 2);
   double const delta = 0.1;
   for (long l = 0; l < n_terms; ++l) {
-    alpha(l, _, _, 0) = nda::matrix<double>{{0.5 - delta, 0.}, {0., 0.5 + delta}};
-    alpha(l, _, _, 1) = nda::matrix<double>{{0.5 + delta, 0.}, {0., 0.5 - delta}};
+    alpha(l, _, _, 0) = nda::matrix<g_tau_scalar_t>{{0.5 - delta, 0.}, {0., 0.5 + delta}};
+    alpha(l, _, _, 1) = nda::matrix<g_tau_scalar_t>{{0.5 + delta, 0.}, {0., 0.5 - delta}};
   };
 
   // --------- Solve! ----------
@@ -81,7 +81,7 @@ TEST(CtInt, Plaquette) { // NOLINT
   ps.n_warmup_cycles      = 100;
   ps.random_seed          = 34788;
   ps.measure_histogram    = true;
-  ps.measure_density      = true;
+  ps.measure_densities    = true;
   ps.measure_M_tau        = true;
   ps.measure_M_iw         = true;
   ps.measure_M4_iw        = true;
@@ -100,11 +100,8 @@ TEST(CtInt, Plaquette) { // NOLINT
   ps.n_tau_M3             = 4;
   ps.measure_chi2pp_tau   = true;
   ps.measure_chi2ph_tau   = true;
-  ps.n_iw_chi2            = 10;
-  ps.n_tau_chi2           = 21;
   ps.measure_chiAB_tau    = true;
-  ps.chi_A_vec            = {n("up", 0) + n("dn", 0)};
-  ps.chi_B_vec            = {n("up", 0) + n("dn", 0)};
+  ps.chi_ops              = {{n("up", 0) + n("dn", 0), n("up", 0) + n("dn", 0)}};
   ps.post_process         = false;
   ps.use_double_insertion = true;
 
@@ -113,7 +110,7 @@ TEST(CtInt, Plaquette) { // NOLINT
   // -------- Save in archive ---------
   auto archive = h5::file("plaquette.out.h5", 'w');
   h5_write(archive, "histogram", S.histogram);
-  h5_write(archive, "density", S.density);
+  h5_write(archive, "density_matrix", S.density_matrix);
   h5_write(archive, "M_tau", S.M_tau);
   h5_write(archive, "M_iw", S.M_iw_nfft);
   h5_write(archive, "M4_iw", S.M4_iw);

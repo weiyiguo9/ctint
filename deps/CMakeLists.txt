@@ -56,20 +56,6 @@ if(PythonSupport)
   )
 endif()
 
-# -- finufft --
-# BUILD_ALWAYS: c++/triqs_ctint absorbs finufft's objects into libtriqs_ctint_c.a via
-# $<TARGET_OBJECTS:>, which does not work on the IMPORTED target a system finufft would give us.
-# Note: finufft fetches xsimd via CPM, which we use for ctint as well.
-set(FINUFFT_USE_OPENMP OFF)
-# Default to a portable finufft build: its -march=native default crashes (SIGILL) when a cross-CPU build cache is reused. Override with -DFINUFFT_ARCH_FLAGS=native for a local perf build.
-set(FINUFFT_ARCH_FLAGS "" CACHE STRING "Architecture flags for finufft (empty = portable baseline)")
-external_dependency(finufft
-  GIT_REPO https://github.com/flatironinstitute/finufft
-  GIT_TAG v2.5.1
-  BUILD_ALWAYS
-  EXCLUDE_FROM_ALL
-)
-
 # -- GTest --
 external_dependency(GTest
   GIT_REPO https://github.com/google/googletest

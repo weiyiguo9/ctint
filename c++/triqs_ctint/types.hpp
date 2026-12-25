@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // See LICENSE in the root of this distribution for details.
 
-
 #pragma once
 
 #include <triqs/gfs.hpp>
@@ -37,9 +36,6 @@ namespace triqs_ctint {
   /// The channel type
   enum class Chan_t { PP, PH, XPH };
 
-  /// Container type of the alpha function. alpha(vertex_index, aux_spin)
-  using alpha_t = array<double, 4>;
-
   /// The structure of the gf : block_idx -> pair of block_name and index list (int/string)
   using triqs::gfs::gf_struct_t;
 
@@ -59,8 +55,11 @@ namespace triqs_ctint {
   /// Scalar type of g_tau
   using g_tau_scalar_t = g_tau_t::g_t::scalar_t;
 
+  /// Container type of the alpha function. alpha(vertex_index, aux_spin)
+  using alpha_t = array<g_tau_scalar_t, 4>;
+
   /// Container type of one-particle Green and Vertex functions on DLR Matsubara frequencies
-  using g_iw_t    = block_gf<mesh::dlr_imfreq, matrix_valued>;
+  using g_iw_t     = block_gf<mesh::dlr_imfreq, matrix_valued>;
   using g_dlr_iw_t = g_iw_t; // explicit alias used by M_iw measurement
 
   /// Container type on DLR Matsubara frequencies (view types)
@@ -71,13 +70,9 @@ namespace triqs_ctint {
   using g_reg_iw_t    = block_gf<imfreq, matrix_valued>;
   using g_reg_iw_cv_t = g_reg_iw_t::const_view_type;
 
-  /// The target_type of the intermediate scattering matrices
-#if defined GTAU_IS_COMPLEX || defined INTERACTION_IS_COMPLEX
-  using M_tau_target_t = matrix_valued;
-#else
-  using M_tau_target_t = matrix_real_valued;
+#if defined(INTERACTION_IS_COMPLEX) && !defined(GTAU_IS_COMPLEX)
+  static_assert(false, "INTERACTION_IS_COMPLEX requires GTAU_IS_COMPLEX");
 #endif
-  using M_tau_scalar_t = M_tau_target_t::scalar_t;
 
   /// Scalar type of all interaction vertices
 #ifdef INTERACTION_IS_COMPLEX
@@ -90,16 +85,22 @@ namespace triqs_ctint {
   using mc_weight_t = decltype(U_scalar_t{} * g_tau_scalar_t{});
 
   /// The type of a block_matrix (e.g. density)
-  using block_matrix_t = std::vector<matrix<M_tau_scalar_t>>;
+  using block_matrix_t = std::vector<matrix<g_tau_scalar_t>>;
 
   /// A view to a block_matrix_t
-  using block_matrix_v_t = std::vector<matrix_view<M_tau_scalar_t>>;
+  using block_matrix_v_t = std::vector<matrix_view<g_tau_scalar_t>>;
 
-  /// Container type of $\chi_3$ in Matsubara frequencies
-  using chi2_iw_t = block2_gf<imfreq, tensor_valued<4>>;
+  /// The type of a block_vector (e.g. diagonal densities)
+  using block_vector_t = std::vector<nda::array<g_tau_scalar_t, 1>>;
 
-  /// Container type of $\chi_3$ in imaginary time
-  using chi2_tau_t = block2_gf<imtime, tensor_valued<4>>;
+  /// A view to a block_vector_t
+  using block_vector_v_t = std::vector<nda::array_view<g_tau_scalar_t, 1>>;
+
+  /// Container type of $\chi_2$ in DLR Matsubara frequencies
+  using chi2_iw_t = block2_gf<mesh::dlr_imfreq, tensor_valued<4>>;
+
+  /// Container type of $\chi_2$ in DLR imaginary time
+  using chi2_tau_t = block2_gf<mesh::dlr_imtime, tensor_valued<4>>;
 
   /// A view to a chi2_tau_t
   using chi2_tau_v_t = chi2_tau_t::view_type;
@@ -116,6 +117,15 @@ namespace triqs_ctint {
   /// A const_view to a chi3_iw_t
   using chi3_iw_cv_t = chi3_iw_t::const_view_type;
 
+  /// Container type of $\chi_3$ in Matsubara frequencies on 2D DLR grid
+  using chi3_dlr2d_iw_t = block2_gf<mesh::dlr2d_imfreq, tensor_valued<4>>;
+
+  /// A view to a chi3_dlr2d_iw_t
+  using chi3_dlr2d_iw_v_t = chi3_dlr2d_iw_t::view_type;
+
+  /// A const_view to a chi3_dlr2d_iw_t
+  using chi3_dlr2d_iw_cv_t = chi3_dlr2d_iw_t::const_view_type;
+
   /// Container type of $\chi_3$ in imaginary time
   using chi3_tau_t = block2_gf<prod<imtime, imtime>, tensor_valued<4>>;
 
@@ -128,8 +138,34 @@ namespace triqs_ctint {
   /// Container type of two-particle Green and Vertex functions in Matsubara frequencies
   using chi4_iw_t = block2_gf<prod<imfreq, imfreq, imfreq>, tensor_valued<4>>;
 
+  /// Four-point tensors on a common list of PH triples: [a][b](t,i,j,k,l).
+  using chi4_dlr_t = std::vector<std::vector<nda::array<dcomplex, 5>>>;
+
+  /// A view to a chi4_iw_t
+  using chi4_iw_v_t = chi4_iw_t::view_type;
+
   /// Container type of two-particle Green and Vertex functions in imaginary time
   using chi4_tau_t = block2_gf<prod<imtime, imtime, imtime>, tensor_valued<4>>;
+
+  /// Intermediate scattering matrix of the M4 measures. Its target matrix is stored transposed, so
+  /// element (l,k) sits at data()[k*n + l] and l is the contiguous axis. That is what lets the
+  /// accumulation loops scale a contiguous run of complex by a coefficient constant over the run.
+  using M4_M_layout = nda::contiguous_layout_with_stride_order<nda::encode(std::array{0, 1, 3, 2})>;
+  using M4_M_t      = block_gf<prod<imfreq, imfreq>, matrix_valued, M4_M_layout>;
+
+  /// Same transposed target storage as M4_M_layout, one mesh axis fewer: the intermediate matrices
+  /// of the M3 measures. M3_M_t is M3ph's M on the DLR2D grid, M3_G_t the GM/MG on the uniform grid.
+  using M3_M_layout = nda::contiguous_layout_with_stride_order<nda::encode(std::array{0, 2, 1})>;
+  using M3_M_t      = block_gf<mesh::dlr2d_imfreq, matrix_valued, M3_M_layout>;
+  using M3_G_t      = block_gf<imfreq, matrix_valued, M3_M_layout>;
+
+  /// M3ph's G*M*G: one target matrix per block, transposed like the operands above. It is the only
+  /// operand of the ph update that does not depend on the frequency mesh point.
+  using M3_GMG_t = array<array<dcomplex, 2, nda::F_layout>, 1>;
+
+  /// M3ph_iw_full's M on the full uniform 2D grid. Its target is only ever read element-wise, so it
+  /// carries no layout requirement.
+  using M3_M_full_t = block_gf<prod<imfreq, imfreq>, matrix_valued>;
 
   // Declare some placeholders for the rest of the code. Use anonymous namespace for proper linkage
   // in this code, all variables with trailing _ are placeholders by convention.
@@ -239,19 +275,30 @@ namespace triqs::operators {
     TRIQS_RUNTIME_ERROR << "Error: Failed to retrieve integer indices for operator";
   }
 
-  // Function that takes a bosonic operator Op = Sum_i a_i c^+(bi, ui) c(bi, vi)
-  // and returns a vector<tuple> with v[i] = (b_i, a_i, (c^+(bi, ui), c(bi, vi)))
+  // Classification of bilinear operator monomials
+  enum class bilinear_type { cdag_c, cdag_cdag, c_c };
+
+  // Function that takes a bilinear operator Op = Sum_i a_i X_i Y_i (where X,Y are c or c†)
+  // and returns a vector<tuple> with v[i] = (coef_i, type_i, (bl_X, bl_Y), (idx_X, idx_Y))
   inline auto get_terms(many_body_operator const &A, hilbert_space::gf_struct_t const &gf_struct) {
-    std::vector<std::tuple<std::complex<double>, std::pair<int, int>, std::pair<int, int>>> terms;
+    std::vector<std::tuple<std::complex<double>, bilinear_type, std::pair<int, int>, std::pair<int, int>>> terms;
     for (auto const &term : A) {
       auto const &m = term.monomial;
-      if (m.size() != 2 or !m[0].dagger or m[1].dagger)
-        TRIQS_RUNTIME_ERROR << " Monomial in bosonic operator of chiAB measurement not of the proper form c^+ c \n";
+      if (m.size() != 2) TRIQS_RUNTIME_ERROR << "chiAB operator monomial must have exactly 2 operators, got " << m.size();
+
+      bilinear_type type;
+      if (m[0].dagger && !m[1].dagger)
+        type = bilinear_type::cdag_c;
+      else if (m[0].dagger && m[1].dagger)
+        type = bilinear_type::cdag_cdag;
+      else if (!m[0].dagger && !m[1].dagger)
+        type = bilinear_type::c_c;
+      else
+        TRIQS_RUNTIME_ERROR << "Unexpected c c† monomial (not in canonical form)";
+
       auto [bl1, i] = get_int_indices(m[0], gf_struct);
       auto [bl2, j] = get_int_indices(m[1], gf_struct);
-      auto bl_pair  = std::make_pair(bl1, bl2);
-      auto idx_pair = std::make_pair(i, j);
-      terms.emplace_back(term.coef, bl_pair, idx_pair);
+      terms.emplace_back(term.coef, type, std::make_pair(bl1, bl2), std::make_pair(i, j));
     }
     return terms;
   }

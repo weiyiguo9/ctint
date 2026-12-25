@@ -14,15 +14,15 @@ test_name = "plaquette"
 U = 1.0  # Density-density interaction
 t = 1.0  # Hopping
 mu = U / 2.0  # Chemical Potential
-beta = 100.0  # Inverse temperature
+beta = 2.0  # Inverse temperature
 
 ######## simulation parameters ########
 n_cyc = 50
-# NFFT transform accuracy, set far below the fixed h5diff tolerance used at the end.
-# The machine-dependent NFFT auto-dispatch can shift NFFT-derived
-# observables (M4_iw, M3*, chi2*, chi3*/G2) by a value-dependent multiple of nfft_tol between runs; keeping
-# nfft_tol well under the comparison tolerance keeps that drift far below it.
-nfft_tol = 1e-14
+# NFFT transform accuracy, set far below the fixed h5diff tolerance (1e-8)
+# used at the end. The machine-dependent NFFT auto-dispatch can shift NFFT-derived
+# observables (M_iw, M3*, M4*, chi2*) by a value-dependent multiple of nfft_tol between runs; keeping nfft_tol
+# well under the comparison tolerance keeps that drift far below it.
+nfft_tol = 1e-12
 
 # --------- Define hopping matrix and interaction hamiltonian ----------
 
@@ -54,7 +54,8 @@ gf_struct = [(bl, n_orb) for bl in block_names]
 S = Solver(beta = beta,
                gf_struct = gf_struct,
                n_tau = 201,
-               dlr_wmax = 10.0)
+               dlr_wmax = 10.0,
+               dlr_eps = 1e-7)
 
 # --------- Initialize the non-interacting Green's function ----------
 for bl, g_bl in S.G0_iw: g_bl << inverse(iOmega_n - hloc0_mat)
@@ -66,7 +67,7 @@ S.solve(h_int=h_int,
         n_warmup_cycles = 100,
         random_seed = 34788,
         measure_histogram = True,
-        measure_density = True,
+        measure_densities = True,
         measure_M_tau = True,
         measure_M_iw = True,
         measure_M4_iw = True,
@@ -78,6 +79,8 @@ S.solve(h_int=h_int,
         nfft_tol = nfft_tol,
         measure_M3pp_iw = True,
         measure_M3ph_iw = True,
+        measure_M3pp_iw_full = True,
+        measure_M3ph_iw_full = True,
         measure_M3pp_tau = True,
         measure_M3ph_tau = True,
         measure_M3xph_tau = True,
@@ -86,18 +89,15 @@ S.solve(h_int=h_int,
         n_tau_M3 = 4,
         measure_chi2pp_tau = True,
         measure_chi2ph_tau = True,
-        n_iw_chi2 = 10,
-        n_tau_chi2 = 21,
         measure_chiAB_tau = True,
-        chi_A_vec = [n('up',0) + n('dn', 0)],
-        chi_B_vec = [n('up',0) + n('dn', 0)],
+        chi_ops = [(n('up',0) + n('dn', 0), n('up',0) + n('dn', 0))],
         post_process = False,
         use_double_insertion = True)
 
 # -------- Save in archive ---------
 with HDFArchive("%s.out.h5"%test_name,'w') as arch:
     arch["histogram"] = S.histogram
-    arch["density"] = S.density
+    arch["density_matrix"] = S.density_matrix
     arch["M_tau"] = S.M_tau
     arch["M_iw"] = S.M_iw_nfft
     arch["M4_iw"] = S.M4_iw
@@ -105,6 +105,8 @@ with HDFArchive("%s.out.h5"%test_name,'w') as arch:
     arch["M4ph_iw"] = S.M4ph_iw
     arch["M3pp_iw_nfft"] = S.M3pp_iw_nfft
     arch["M3ph_iw_nfft"] = S.M3ph_iw_nfft
+    arch["M3pp_iw_nfft_full"] = S.M3pp_iw_nfft_full
+    arch["M3ph_iw_nfft_full"] = S.M3ph_iw_nfft_full
     arch["M3pp_tau"] = S.M3pp_tau
     arch["M3ph_tau"] = S.M3ph_tau
     arch["M3xph_tau"] = S.M3xph_tau
@@ -113,4 +115,6 @@ with HDFArchive("%s.out.h5"%test_name,'w') as arch:
     arch["chiAB_tau"] = S.chiAB_tau
 
 # -------- Compare ---------
-h5diff("%s.out.h5"%test_name, "%s.ref.h5"%test_name, precision=2e-5)
+# Fixed comparison tolerance, kept well above nfft_tol so the machine-dependent
+# NFFT dispatch drift stays far below it (see nfft_tol above).
+h5diff("%s.out.h5"%test_name, "%s.ref.h5"%test_name, precision=1e-8)

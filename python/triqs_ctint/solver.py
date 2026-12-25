@@ -10,11 +10,53 @@ This module exposes :class:`Solver`, a Python wrapper around
 """
 
 from .solver_core import SolverCore, ConstrParamsT, SolveParamsT
+from .version import gtau_is_complex, interaction_is_complex
 from triqs.gfs import *
 from triqs.utility import mpi
 from triqs_hartree_fock import ImpuritySolver as HFSolver
 
 import numpy as np
+
+
+# === Alpha tensor validation and clipping
+
+def _validate_and_clip_alpha(alpha):
+    """
+    Validate symmetry properties of the alpha tensor and clip values to the
+    physical window. Each 2x2 alpha matrix corresponds to a 1-particle density
+    matrix rho. Both rho and (1 - rho) must be positive definite, which requires
+    diagonal elements in [0, 1] and |off-diagonal| <= 0.5.
+    """
+    eps = 1e-5
+    clamp = lambda x, lo, hi: min(max(x, lo), hi)
+    is_complex = np.iscomplexobj(alpha)
+
+    for n in range(alpha.shape[0]):
+        for s in range(alpha.shape[3]):
+            a = alpha[n, :, :, s]
+
+            if is_complex:
+                if a[1, 0] != np.conj(a[0, 1]):
+                    raise RuntimeError(f"Alpha tensor is not hermitian for term {n}, s={s}: "
+                                       f"alpha[1,0]={a[1,0]}, conj(alpha[0,1])={np.conj(a[0, 1])}")
+                for i in range(2):
+                    if abs(a[i, i].imag) > 1e-12:
+                        raise RuntimeError(f"Alpha tensor has non-real diagonal for term {n}, s={s}: "
+                                           f"alpha[{i},{i}]={a[i, i]}")
+                if abs(a[0, 1]) > 0.5 + eps:
+                    raise RuntimeError(f"Alpha tensor |off-diagonal|={abs(a[0, 1]):.6f} > {0.5 + eps} "
+                                       f"for term {n}, s={s}")
+            else:
+                if a[1, 0] != a[0, 1]:
+                    raise RuntimeError(f"Alpha tensor is not symmetric for term {n}, s={s}: "
+                                       f"alpha[1,0]={a[1, 0]}, alpha[0,1]={a[0, 1]}")
+                a[0, 1] = clamp(a[0, 1], -0.5 - eps, 0.5 + eps)
+                a[1, 0] = clamp(a[1, 0], -0.5 - eps, 0.5 + eps)
+
+            a[0, 0] = clamp(a[0, 0].real, -eps, 1 + eps)
+            a[1, 1] = clamp(a[1, 1].real, -eps, 1 + eps)
+
+    return alpha
 
 
 # === Some utility functions
@@ -120,7 +162,7 @@ class Solver(SolverCore):
             gf_struct=gf_struct,
             mesh=self.G0_iw.mesh,
             dc=False,
-            force_real=True
+            force_real=not gtau_is_complex
         )
 
         # Copy G0_iw to the HF solver (same DLR mesh)
@@ -150,7 +192,7 @@ class Solver(SolverCore):
             n_D0_total = n_bl * n_bl * R * R
 
         # Build alpha tensor from HF density with delta shift for n_s spin components
-        alpha = np.zeros((n_terms + n_D0_total, 2, 2, n_s))
+        alpha = np.zeros((n_terms + n_D0_total, 2, 2, n_s), dtype=complex if gtau_is_complex else float)
         for n, (term, coeff) in enumerate(h_int):
             bl0, bl1, u0, u0p, u1, u1p = self._indices_from_quartic_term(term)
             n00 = hf_solver.density[bl0][u0p, u0]
@@ -161,7 +203,7 @@ class Solver(SolverCore):
                 sgn = 1 - 2 * s # delta sign for each aux spin component
                 alpha[n, 0, 0, s] = n00 - np.sign(coeff) * sgn * delta[0]
                 alpha[n, 0, 1, s] = n01 + sgn * delta[1] * has_offdiag
-                alpha[n, 1, 0, s] = n01 + np.sign(coeff) * sgn * delta[1] * has_offdiag
+                alpha[n, 1, 0, s] = np.conj(n01) + np.sign(coeff) * sgn * delta[1] * has_offdiag
                 alpha[n, 1, 1, s] = n11 + sgn * delta[0]
 
         # Fill D0 alpha entries with per-orbital diagonal densities
@@ -173,9 +215,10 @@ class Solver(SolverCore):
                             d = ibl1 * n_bl * R * R + ibl2 * R * R + a * R + b
                             for s in range(n_s):
                                 sgn = 1 - 2 * s
-                                alpha[n_terms + d, 0, 0, s] = hf_solver.density[bl1][a, a].real + sgn * delta[0]
-                                alpha[n_terms + d, 1, 1, s] = hf_solver.density[bl2][b, b].real + sgn * delta[0]
+                                alpha[n_terms + d, 0, 0, s] = hf_solver.density[bl1][a, a] + sgn * delta[0]
+                                alpha[n_terms + d, 1, 1, s] = hf_solver.density[bl2][b, b] + sgn * delta[0]
 
+        alpha = _validate_and_clip_alpha(alpha)
         alpha = mpi.bcast(alpha, root=0)
 
         # Make sure to set n_s as provided by the user
@@ -262,7 +305,7 @@ class Solver(SolverCore):
             n_D0_total = n_bl * n_bl * R * R
 
         assert solve_params['n_s'] == 2
-        alpha = np.zeros((n_terms + n_D0_total, 2, 2, 2))
+        alpha = np.zeros((n_terms + n_D0_total, 2, 2, 2), dtype=complex if gtau_is_complex else float)
         for l, (term, _) in enumerate(h_int):
             bl0, bl1, u0, u0p, u1, u1p = self._indices_from_quartic_term(term)
             same_block = bl0 == bl1
@@ -293,7 +336,7 @@ class Solver(SolverCore):
                             alpha[n_terms + d, 0, 0, 1] = 0.5 - delta[0]
                             alpha[n_terms + d, 1, 1, 1] = 0.5 + delta[0]
 
-        return alpha
+        return _validate_and_clip_alpha(alpha)
 
     def solve(self, **solve_params):
         r"""

@@ -5,10 +5,17 @@
 
 #pragma once
 #include "../qmc_config.hpp"
-#include "../nfft_buf.hpp"
+#include <triqs/utility/nfft/buffer.hpp>
 #include "../container_set.hpp"
 
 namespace triqs_ctint::measures {
+
+  // Same accumulation as iw4_accumulate, over the pp mesh (iW, iw, iwp):
+  //
+  //   M4(i,j,k,l) += sign * M1a(j,i) * M2a(l,k) - sign * M1b(l,i) * M2b(j,k)   [second term bl1 == bl2 only]
+  //
+  // Defined in M4pp_iw.cpp, declared here so benchmarks/iw_accum/iw4.cpp can drive it per block size.
+  void iw4pp_accumulate(mc_weight_t sign, M4_M_t const &M, chi4_iw_v_t &M4pp, int bl1, int bl2, long bl2_size) noexcept;
 
   /**
   * Measure of $M^4_{abcd}(\tau_a, \tau_b, \tau_c)$
@@ -19,7 +26,7 @@ namespace triqs_ctint::measures {
 
     M4pp_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results);
 
-    // M4_iw needs to be uncopyable due to nfft_buf_t
+    // M4_iw needs to be uncopyable due to nfft::buffer_t
     M4pp_iw(M4pp_iw const &)            = delete;
     M4pp_iw(M4pp_iw &&)                 = default;
     ~M4pp_iw()                          = default;
@@ -40,16 +47,16 @@ namespace triqs_ctint::measures {
     qmc_config_t const &qmc_config;
 
     // Container for the accumulation
-    block2_gf_view<prod<imfreq, imfreq, imfreq>, tensor_valued<4>> M4pp_iw_;
+    chi4_iw_v_t M4pp_iw_;
 
     // The average sign
     mc_weight_t Z = 0.0;
 
     // Container of nfft_buffers: buf_arrarr(block)(u_j,u_i)
-    array<array<nfft_buf_t<2>, 2>, 1> buf_arrarr;
+    array<array<nfft::buffer_t<2>, 2>, 1> buf_arrarr;
 
     // Intermediate scattering matrix in the measurement of M4
-    block_gf<prod<imfreq, imfreq>, matrix_valued> M;
+    M4_M_t M;
   };
 
 } // namespace triqs_ctint::measures

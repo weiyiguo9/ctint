@@ -6,6 +6,8 @@
 #pragma once
 
 #include "./types.hpp"
+#include <cppdlr2d/dlr3d.hpp>
+#include <optional>
 
 namespace triqs_ctint {
 
@@ -72,14 +74,24 @@ namespace triqs_ctint {
     /// Number of QMC cycles.
     int n_cycles;
 
-    /// Length of a single QMC cycle.
-    int length_cycle = 100;
+    /// Length of a single QMC cycle (-1: automatically determined from the autocorrelation time).
+    int length_cycle = -1;
 
-    /// Number of cycles for thermalization.
-    int n_warmup_cycles = 5000;
+    /// Maximum allowed length_cycle when auto-determined (safety cap).
+    int max_length_cycle = 5000;
 
-    /// Seed for the random number generator.
-    int random_seed = 34788 + 928374 * mpi::communicator().rank();
+    /// Target autocorrelation time in units of length_cycle (used when length_cycle=-1).
+    double target_auto_corr_time = 2.0;
+
+    /// Number of cycles for thermalization (-1: automatic convergence detection).
+    int n_warmup_cycles = -1;
+
+    /// Maximum number of warmup cycles when using automatic warmup (safety cap).
+    int max_warmup_cycles = 100000;
+
+    /// Seed for the random number generator (shared by all MPI ranks; the rank is used as the
+    /// spawn key to derive an independent stream per rank, see triqs::mc_tools::random_generator).
+    int random_seed = 34788;
 
     /// Name of the random number generator.
     std::string random_name = "";
@@ -116,14 +128,14 @@ namespace triqs_ctint {
     /// Measure the average perturbation order?
     bool measure_average_k = true;
 
-    /// Measure the auto-correlation time?
-    bool measure_auto_corr_time = true;
-
     /// Measure the perturbation-order distribution?
     bool measure_histogram = false;
 
-    /// Measure the density by operator insertion?
-    bool measure_density = true;
+    /// Measure the diagonal densities by operator insertion?
+    bool measure_densities = true;
+
+    /// Measure the full density matrix by operator insertion (needed for \f$ \chi^{(3)} \f$)?
+    bool measure_density_matrix = false;
 
     /// Measure \f$ M(\tau) \f$?
     bool measure_M_tau = true;
@@ -137,6 +149,10 @@ namespace triqs_ctint {
     bool measure_M4pp_iw = false;
     /// Measure \f$ M^{(4)}_{ph}(i\omega) \f$ using NFFT?
     bool measure_M4ph_iw = false;
+    /// Measure M4 on a joint PH/PP three-frequency DLR grid (PH coordinates).
+    bool measure_M4_dlr = false;
+    /// Kernel truncation for the three-frequency grid, independent of the NFFT tolerance.
+    double dlr3d_eps = 1e-4;
     /// Number of positive bosonic Matsubara frequencies in \f$ M^{(4)} \f$.
     int n_iW_M4 = 32;
     /// Number of positive fermionic Matsubara frequencies in \f$ M^{(4)} \f$.
@@ -146,10 +162,21 @@ namespace triqs_ctint {
     bool measure_M3pp_iw = false;
     /// Measure \f$ M^{(3)}_{ph}(i\omega) \f$?
     bool measure_M3ph_iw = false;
+    /// Measure \f$ M^{(3)}_{pp}(i\omega) \f$ on the full frequency grid?
+    bool measure_M3pp_iw_full = false;
+    /// Measure \f$ M^{(3)}_{ph}(i\omega) \f$ on the full frequency grid?
+    bool measure_M3ph_iw_full = false;
     /// Number of positive fermionic Matsubara frequencies in \f$ M^{(3)} \f$.
     int n_iw_M3 = 64;
     /// Number of positive bosonic Matsubara frequencies in \f$ M^{(3)} \f$.
     int n_iW_M3 = 32;
+    /// Compress the DLR2D imaginary-frequency grid?
+    bool dlr2d_compress_grid = false;
+    /// Two-frequency kernel tolerance. When unset use the original single-particle dlr_eps.
+    std::optional<double> dlr2d_eps;
+    /// Optional directory for reusing M3 and M4 grids between solves.
+    std::string dlr_grid_dir;
+
     /// Measure \f$ M^{(3)}_{pp}(\tau) \f$?
     bool measure_M3pp_tau = false;
     /// Measure \f$ M^{(3)}_{ph}(\tau) \f$?
@@ -163,17 +190,17 @@ namespace triqs_ctint {
     bool measure_chi2pp_tau = false;
     /// Measure \f$ \chi^{(2)}_{ph}(\tau) \f$ by insertion?
     bool measure_chi2ph_tau = false;
-    /// Number of imaginary-time points in \f$ \chi^{(2)} \f$.
-    int n_tau_chi2 = 201;
-    /// Number of positive Matsubara frequencies in \f$ \chi^{(2)} \f$.
-    int n_iw_chi2 = 32;
-
     /// Measure \f$ \chi_{AB}(\tau) \f$ by insertion?
     bool measure_chiAB_tau = false;
-    /// List of all operators \f$ A \f$.
-    std::vector<many_body_operator> chi_A_vec = {};
-    /// List of all operators \f$ B \f$.
-    std::vector<many_body_operator> chi_B_vec = {};
+    /// List of operator pairs \f$ (A, B) \f$ for the \f$ \chi_{AB} \f$ measurement.
+    std::vector<std::pair<many_body_operator, many_body_operator>> chi_ops = {};
+
+    /// Measure static expectation values of arbitrary operators by insertion with tau-averaging?
+    bool measure_static_obs = false;
+    /// List of operators \f$ C_i \f$ for the static-observable measurement (measures \f$ \langle C_i \rangle \f$).
+    std::vector<many_body_operator> static_obs = {};
+    /// Number of tau points for tau-averaging in the static_obs measurement.
+    int n_tau_static_obs = 10;
 
     /// Size of the NFFT buffer.
     int nfft_buf_size = 100000;
@@ -211,6 +238,9 @@ namespace triqs_ctint {
     params_t() = default;
     params_t(constr_params_t const &constr_params_, solve_params_t const &solve_params_)
        : constr_params_t(constr_params_), solve_params_t(solve_params_) {}
+
+    mesh::dlr2d_imfreq make_dlr2d_mesh(mesh::channel_enum channel, mpi::communicator comm) const;
+    cppdlr2d::dlr3d_grid make_dlr3d_grid(mpi::communicator comm) const;
   };
 
 } // namespace triqs_ctint

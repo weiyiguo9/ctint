@@ -4,9 +4,54 @@
 // See LICENSE in the root of this distribution for details.
 
 #include "./M4ph_iw.hpp"
-#include <cmath>
+#include "./M4_update.hpp"
+
+#include <poet/poet.hpp>
+
+#include <array>
+#include <cassert>
 
 namespace triqs_ctint::measures {
+
+
+  void iw4ph_accumulate(const mc_weight_t sign, M4_M_t const &M, chi4_iw_v_t &M4ph, const int bl1, const int bl2, const long bl2_size) noexcept {
+    // Dispatch once per block pair, outside the mesh sweep: inside, N and diagonal are compile-time
+    // so every accumulation loop has a known trip count and unrolls. A block size beyond max_block
+    // maps to N == 0, the runtime-length path.
+    const int n = (bl2_size <= max_block) ? static_cast<int>(bl2_size) : 0;
+    poet::dispatch(
+       [&]<int N, int Diag>() {
+         constexpr bool diagonal = static_cast<bool>(Diag);
+
+         // poet passes this lambda to the dispatch table by reference, so anything reached through a
+         // capture stays a memory load the stores to acc can appear to alias. Copy it out once here.
+         const mc_weight_t sgn = sign;
+
+         auto const &[iW_mesh, iw_mesh, _] = M4ph(0, 0).mesh();
+         auto const &M1                    = M[bl1];
+         auto const &M2                    = M[bl2];
+         auto const bl1_size               = M1.target_shape()[0];
+         auto &acc_bl                      = M4ph(bl1, bl2);
+
+         for (auto iW : iW_mesh) {
+           for (auto iw : iw_mesh) {
+             // iW + iw is fixed for the whole iwp sweep, and so is the M1a it selects.
+             const auto iW_iw = iW + iw;
+             const auto M1a   = M1[iW_iw, iw.value()];
+             for (auto iwp : iw_mesh) {
+               const auto iW_iwp = iW + iwp;
+               const auto M2a    = M2[iwp.value(), iW_iwp];
+               const auto M1b    = M1[iwp.value(), iw.value()];
+               const auto M2b    = M2[iW_iw, iW_iwp];
+               auto acc          = acc_bl[iW, iw, iwp];
+
+               add_m4_point<N, diagonal>(sgn, M1a, M2a, M1b, M2b, acc, bl1_size, bl2_size);
+             }
+           }
+         }
+       },
+       poet::dispatch_param<poet::inclusive_range<0, max_block>>{n}, poet::dispatch_param<poet::inclusive_range<0, 1>>{bl1 == bl2});
+  }
 
   M4ph_iw::M4ph_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results)
      : params(params_), qmc_config(qmc_config_), buf_arrarr(params_.n_blocks()) {
@@ -31,7 +76,7 @@ namespace triqs_ctint::measures {
     // Create nfft buffers
     for (int bl : range(params.n_blocks())) {
       auto init_target_func = [&](int i, int j) {
-        return nfft_buf_t<2>{slice_target_to_scalar(M[bl], i, j).data(), params.nfft_buf_size, params.beta, params.nfft_tol};
+        return nfft::buffer_t<2>{slice_target_to_scalar(M[bl], i, j).data(), params.nfft_buf_size, params.beta, params.nfft_tol};
       };
       buf_arrarr(bl) = array_adapter{M[bl].target_shape(), init_target_func};
     }
@@ -52,32 +97,8 @@ namespace triqs_ctint::measures {
     for (auto &buf_arr : buf_arrarr)
       for (auto &buf : buf_arr) buf.flush(); // Flush remaining points from all buffers
 
-    auto const &iW_mesh = std::get<0>(M4ph_iw_(0, 0).mesh());
-    auto const &iw_mesh = std::get<1>(M4ph_iw_(0, 0).mesh());
-
-    for (int bl1 : range(params.n_blocks())) // FIXME c++17 Loops
-      for (int bl2 : range(params.n_blocks())) {
-
-        int bl1_size   = M[bl1].target_shape()[0];
-        int bl2_size   = M[bl2].target_shape()[0];
-        auto const &M1 = M[bl1];
-        auto const &M2 = M[bl2];
-        auto &M4       = M4ph_iw_(bl1, bl2);
-
-        for (auto iW : iW_mesh)
-          for (auto iw : iw_mesh)
-            for (auto iwp : iw_mesh)
-              for (int i : range(bl1_size))
-                for (int j : range(bl1_size)) {
-                  auto M1val = M1[iW + iw, iw.value()](j, i);
-
-                  for (int k : range(bl2_size))
-                    for (int l : range(bl2_size)) {
-                      M4[iW, iw, iwp](i, j, k, l) += sign * M1val * M2[iwp.value(), iW + iwp](l, k);
-                      if (bl1 == bl2) { M4[iW, iw, iwp](i, j, k, l) -= sign * M1[iwp.value(), iw.value()](l, i) * M2[iW + iw, iW + iwp](j, k); }
-                    }
-                }
-      }
+    for (int bl1 : range(params.n_blocks()))
+      for (int bl2 : range(params.n_blocks())) iw4ph_accumulate(sign, M, M4ph_iw_, bl1, bl2, M[bl2].target_shape()[0]);
   }
 
   void M4ph_iw::collect_results(mpi::communicator const &comm) {

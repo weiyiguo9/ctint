@@ -17,11 +17,11 @@ eps = 0.2
 
 ######## simulation parameters ########
 n_cyc = 1000
-# NFFT transform accuracy, set far below the fixed h5diff tolerance used at the end.
-# The machine-dependent NFFT auto-dispatch can shift NFFT-derived
+# NFFT transform accuracy, set far below the fixed h5diff tolerance (1e-8)
+# used at the end. The machine-dependent NFFT auto-dispatch can shift NFFT-derived
 # observables (M4_iw, M3*, chi2*, chi3*/G2) by a value-dependent multiple of nfft_tol between runs; keeping
 # nfft_tol well under the comparison tolerance keeps that drift far below it.
-nfft_tol = 1e-14
+nfft_tol = 1e-12
 
 # --------- set up static interactions and the block structure ---------
 block_names = ['dn','up']
@@ -44,7 +44,7 @@ S.solve(h_int=h_int,
         n_warmup_cycles = 100,
         random_seed = 34788,
         measure_histogram = True,
-        measure_density = True,
+        measure_densities = True,
         measure_M4_iw = True,
         n_iw_M4 = 5,
         nfft_buf_size = 50,
@@ -57,11 +57,8 @@ S.solve(h_int=h_int,
         n_tau_M3 = 41,
         measure_chi2pp_tau = True,
         measure_chi2ph_tau = True,
-        n_iw_chi2 = 10,
-        n_tau_chi2 = 21,
         measure_chiAB_tau = True,
-        chi_A_vec = [n('up',0) + n('dn', 0)],
-        chi_B_vec = [n('up',0) + n('dn', 0)],
+        chi_ops = [(n('up',0) + n('dn', 0), n('up',0) + n('dn', 0))],
         post_process = True)
 
 # -------- Save in archive ---------
@@ -75,9 +72,8 @@ with HDFArchive("%s.out.h5"%test_name,'w') as arch:
     arch["chi2pp_iw"] = S.chi2pp_iw
     arch["chi2ph_iw"] = S.chi2ph_iw
     arch["chiAB_iw"] = S.chiAB_iw
-    arch["chi2pp_tau_from_M3"] = S.chi2pp_tau_from_M3
-    arch["chi2ph_tau_from_M3"] = S.chi2ph_tau_from_M3
-    arch["chi2xph_tau_from_M3"] = S.chi2xph_tau_from_M3
 
 # -------- Compare ---------
-h5diff("%s.out.h5"%test_name, "%s.ref.h5"%test_name, precision=5e-5)
+# Fixed comparison tolerance, kept well above nfft_tol so the machine-dependent
+# NFFT dispatch drift stays far below it (see nfft_tol above).
+h5diff("%s.out.h5"%test_name, "%s.ref.h5"%test_name, precision=1e-8)

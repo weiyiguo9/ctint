@@ -28,14 +28,14 @@ namespace triqs_ctint {
     /// The orbital (or non-block) index
     int u;
 
-    /// The label of the vertex (position in h_int)
-    int vertex_label = 0;
+    /// The label of the vertex (position in h_int). Defaults to -1 for external operators.
+    int vertex_label = -1;
 
-    /// The position in the quartic operator (cdag_0 c_0 cdag_1 c_1)
-    int pos = 0;
+    /// The position in the quartic operator (cdag_0 c_0 cdag_1 c_1). Defaults to -1 for external operators.
+    int pos = -1;
 
-    /// The auxiliary spin
-    int s = 0;
+    /// The auxiliary spin. Defaults to -1 for external operators.
+    int s = -1;
 
     /// Lexicographical sorting of arg_t. This determines the order of row and columns inside the dets.
     bool operator<(arg_t const &x) const { return std::tie(tau, u, vertex_label, pos, s) < std::tie(x.tau, x.u, x.vertex_label, x.pos, x.s); }
@@ -62,19 +62,41 @@ namespace triqs_ctint {
     gf_const_view<imtime, g_tau_t::target_t> G0_shift_tau;
 
     /// The alpha function
-    array_const_view<double, 4> alpha;
+    array_const_view<g_tau_scalar_t, 4> alpha;
+
+    // Precomputed constants for fast mesh index computation
+    double delta_inv_ = 0;
+    long n_tau_       = 0;
+    long n_orb_       = 0;
+
+    G0hat_t(gf_const_view<imtime, g_tau_t::target_t> g0, array_const_view<g_tau_scalar_t, 4> a)
+       : G0_shift_tau(std::move(g0)), alpha(std::move(a)) {
+      auto const &mesh = G0_shift_tau.mesh();
+      delta_inv_       = mesh.delta_inv();
+      n_tau_           = mesh.size();
+      n_orb_           = G0_shift_tau.data().shape()[1];
+    }
+
+    G0hat_t()                            = default;
+    G0hat_t(G0hat_t const &)             = default;
+    G0hat_t(G0hat_t &&)                  = default;
+    G0hat_t &operator=(G0hat_t const &)  = delete;
+    G0hat_t &operator=(G0hat_t &&)       = delete;
 
     g_tau_t::target_t::scalar_t operator()(c_t const &c, cdag_t const &cdag) const {
-      // Contractions between operators of the same vertex get an alpha shift
-      // Use tau-equality to check if cdag and c are from the same vertex
+      // Equal-time contractions between operators of the same interaction vertex get an alpha shift.
+      // External measurement operators carry vertex_label == -1 and must not receive an alpha shift.
       if (c.tau == cdag.tau) {
-        auto res = G0_shift_tau[0](c.u, cdag.u) + (c.u == cdag.u ? 1 : 0) - alpha(c.vertex_label, cdag.pos, c.pos, c.s);
-        return res;
+        TRIQS_ASSERT2(c.vertex_label == cdag.vertex_label,
+                       "Equal-time operators must have the same vertex_label:\n  " << c << "\n  " << cdag);
+        auto G0_val = G0_shift_tau.data()(0, c.u, cdag.u) + (c.u == cdag.u ? 1 : 0);
+        return c.vertex_label < 0 ? G0_val : G0_val - alpha(c.vertex_label, cdag.pos, c.pos, c.s);
       }
-      auto [s, dtau] = cyclic_difference(c.tau, cdag.tau);
-      auto res       = G0_shift_tau[closest_mesh_pt(dtau)](c.u, cdag.u);
-      // For the equal-time case, consider the order <c cdag>
-      return s * res;
+      // Compute sign and dtau via cyclic_difference
+      auto [sign, dtau] = cyclic_difference(c.tau, cdag.tau);
+      // Compute mesh data index directly: idx = clamp(round(dtau * delta_inv), 0, n_tau-1)
+      long idx     = std::clamp(static_cast<long>(dtau * delta_inv_ + 0.5), 0L, n_tau_ - 1);
+      return sign * G0_shift_tau.data()(idx, c.u, cdag.u);
     }
   };
 

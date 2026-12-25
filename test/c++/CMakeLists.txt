@@ -6,10 +6,10 @@ endforeach()
 
 # List of all tests
 set(all_tests
+  m4_dlr.cpp
   plaquette.cpp
   util.cpp
   gf_real_imag.cpp
-  nfft_buf.cpp
   solver_hdf5.cpp
 )
 #file(GLOB_RECURSE all_tests RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} *.cpp)

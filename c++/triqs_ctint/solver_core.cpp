@@ -5,6 +5,8 @@
 
 #include "./solver_core.hpp"
 #include "./measures.hpp"
+
+#include <chrono>
 #include "./moves/insert.hpp"
 #include "./moves/remove.hpp"
 #include "./moves/spinflip.hpp"
@@ -17,7 +19,7 @@ namespace triqs_ctint {
   solver_core::solver_core(constr_params_t const &p) : constr_params(p) {
 
     // Set inverse temperature for all $\tau$ points
-    tau_t::beta = p.beta;
+    tau_t::set_beta(p.beta);
 
     // Allocate essential QMC containers on DLR mesh (symmetrize=true for hermiticity checks)
     G0_iw        = g_iw_t{{p.beta, Fermion, p.dlr_wmax, p.dlr_eps, true}, p.gf_struct};
@@ -80,7 +82,7 @@ namespace triqs_ctint {
     container_set::operator=(container_set{});
 
     // Construct the generic Monte-Carlo solver
-    triqs::mc_tools::mc_generic<mc_weight_t> mc(params.random_name, params.random_seed, params.verbosity);
+    triqs::mc_tools::mc_generic<mc_weight_t> mc(params.random_name, params.random_seed, world, params.verbosity);
 
     // Capture random number generator
     auto &rng = mc.get_rng();
@@ -105,18 +107,186 @@ namespace triqs_ctint {
       mc.add_move(moves::spinflip{&qmc_config, vertex_factories, rng, /* n_spinflips */ 1, params.max_order}, "auxiliary spin-flip");
     }
 
-    // Register warmup measurements
-    mc.add_measure(measures::average_sign{params, qmc_config, &result_set()}, "sign measure", /* enable_timer */ true, /* report */ true);
-    mc.add_measure(measures::average_k{params, qmc_config, &result_set()}, "perturbation order measure", /* enable_timer */ true, /* report */ true);
+    // Determine cycle length for warmup phase
+    int warmup_cycle_length = (params.length_cycle >= 0) ? params.length_cycle : 100;
+    bool auto_warmup        = (params.n_warmup_cycles < 0);
 
     // Warmup
-    report(3) << "\nWarming up ..." << std::endl;
-    mc.run(params.n_warmup_cycles, params.length_cycle, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
-    double warmup_time_ = mc.get_accumulation_time();
+    if (auto_warmup) {
+      report(3) << "\nWarming up (auto) ..." << std::endl;
+      mc.set_verbosity(0);
 
-    // Clear warmup measurements
-    mc.clear_measures();
+      // Automatic warmup: run until perturbation order stabilizes
+      double mean_k       = 0.0;
+      double prev_mean_k  = 0.0;
+      mc_weight_t sign_sum = 0.0;
+      int64_t n_acc       = 0;
+      int n_stable        = 0;
+      bool converged      = false;
+      double next_print   = 2.0; // first periodic print after 2 seconds
+
+      constexpr int check_interval    = 100;
+      constexpr int min_warmup        = 100;
+      constexpr double rtol           = 0.03;
+      constexpr int n_stable_required = 3;
+
+      auto clock_cb = triqs::utility::clock_callback(params.max_time);
+      auto t0       = std::chrono::steady_clock::now();
+
+      auto after_duty = [&]() {
+        double k = static_cast<double>(qmc_config.perturbation_order());
+        ++n_acc;
+        mean_k += (k - mean_k) / n_acc; // online mean
+        sign_sum += mc.get_sign();
+      };
+
+      auto stop_cb = [&]() -> bool {
+        if (clock_cb()) return true;
+        if (n_acc < min_warmup || n_acc % check_interval != 0) return false;
+
+        // Periodic status print
+        double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (elapsed > next_print) {
+          next_print = 1.25 * elapsed + 2.0;
+          report(3) << "  mean k = " << mean_k << ", sign = " << std::real(sign_sum / static_cast<double>(n_acc)) << " (" << n_acc << " cycles)\n";
+        }
+
+        // Compute relative change of running mean
+        double rel_change = std::abs(mean_k - prev_mean_k) / std::max(std::abs(mean_k), 1.0);
+        prev_mean_k       = mean_k;
+
+        if (rel_change < rtol)
+          ++n_stable;
+        else
+          n_stable = 0;
+
+        bool local_converged  = (n_stable >= n_stable_required);
+        int global_converged  = mpi::all_reduce(static_cast<int>(local_converged), world, MPI_MIN);
+        converged             = (global_converged == 1);
+        return converged;
+      };
+
+      typename decltype(mc)::run_param_t rp;
+      rp.ncycles             = params.max_warmup_cycles;
+      rp.cycle_length        = warmup_cycle_length;
+      rp.stop_callback       = stop_cb;
+      rp.after_cycle_duty    = after_duty;
+      rp.comm                = world;
+      rp.enable_measures     = false;
+      rp.propagate_exception = params.rethrow_exception;
+      mc.run(rp);
+
+      if (!converged)
+        report(1) << "  WARNING: did not converge after " << params.max_warmup_cycles << " cycles\n";
+      else
+        report(3) << "  mean k = " << mean_k << " -> converged\n";
+
+      mc.set_verbosity(params.verbosity);
+    } else {
+      report(3) << "\nWarming up ..." << std::endl;
+      // Register warmup measurements for fixed warmup progress display
+      mc.add_measure(measures::average_sign{params, qmc_config, &result_set()}, "sign measure", /* enable_timer */ true, /* report */ true);
+      mc.add_measure(measures::average_k{params, qmc_config, &result_set()}, "perturbation order measure", /* enable_timer */ true, /* report */ true);
+      // Fixed warmup: user-specified number of cycles
+      mc.run(params.n_warmup_cycles, warmup_cycle_length, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
+      mc.clear_measures();
+    }
+    auto warmup_cycles_done_ = mc.get_current_cycle_number();
+    double warmup_time_      = mc.get_accumulation_time();
+
     container_set::operator=(container_set{});
+    warmup_cycles_done = warmup_cycles_done_;
+
+    // Automatic length_cycle calibration
+    int effective_length_cycle = params.length_cycle;
+    bool auto_length_cycle     = (params.length_cycle < 0);
+    if (auto_length_cycle) {
+      report(3) << "\nCalibrating length_cycle ..." << std::endl;
+      mc.set_verbosity(0);
+
+      // Register densities measure for calibration (gives proper auto_corr_time including density correlations)
+      mc.add_measure(measures::densities{params, qmc_config, &result_set()}, "calibration densities");
+
+      // Log-binning on perturbation order for convergence detection only
+      triqs::stat::log_binning<dcomplex> k_acc(dcomplex{0.0}, -1);
+      int64_t calib_count = 0;
+      double prev_tau     = -1.0;
+      int n_stable        = 0;
+      double next_print   = 2.0; // first periodic print after 2 seconds
+
+      constexpr int check_interval    = 500;
+      constexpr int min_calib         = 1000;
+      constexpr int max_calib         = 100000;
+      constexpr double tau_rtol       = 0.1;
+      constexpr int n_stable_required = 3;
+
+      auto clock_cb = triqs::utility::clock_callback(params.max_time);
+      auto t0       = std::chrono::steady_clock::now();
+
+      auto after_duty = [&]() {
+        k_acc << dcomplex(qmc_config.perturbation_order());
+        ++calib_count;
+      };
+
+      auto stop_cb = [&]() -> bool {
+        if (clock_cb()) return true;
+        if (calib_count < min_calib || calib_count % check_interval != 0) return false;
+
+        auto [mean, errs, taus, effs] = k_acc.mean_errors_and_taus(world);
+        double tau = taus.empty() ? 0.0 : std::real(taus.back());
+
+        // Periodic status print
+        double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (elapsed > next_print) {
+          next_print = 1.25 * elapsed + 2.0;
+          report(3) << "  tau_ac = " << tau << " (" << calib_count << " cycles)\n";
+        }
+
+        if (prev_tau >= 0) {
+          double rel_change = std::abs(tau - prev_tau) / std::max(tau, 1.0);
+          if (rel_change < tau_rtol)
+            ++n_stable;
+          else
+            n_stable = 0;
+        }
+        prev_tau = tau;
+        return (n_stable >= n_stable_required);
+      };
+
+      typename decltype(mc)::run_param_t rp;
+      rp.ncycles             = max_calib;
+      rp.cycle_length        = 1;
+      rp.stop_callback       = stop_cb;
+      rp.after_cycle_duty    = after_duty;
+      rp.comm                = world;
+      rp.enable_measures     = true;
+      rp.propagate_exception = params.rethrow_exception;
+      mc.run(rp);
+
+      // Collect results to compute auto_corr_time from the densities measure
+      mc.collect_results(world);
+      double tau_raw = auto_corr_time; // from container_set, includes density + perturbation order correlations
+
+      // Set length_cycle so that effective autocorrelation ≈ target_auto_corr_time
+      effective_length_cycle = std::max(1, static_cast<int>(std::ceil(tau_raw / params.target_auto_corr_time)));
+      effective_length_cycle = std::min(effective_length_cycle, params.max_length_cycle);
+
+      report(3) << "  tau_ac = " << tau_raw << " -> length_cycle = " << effective_length_cycle << "\n";
+
+      // Clean up calibration phase
+      mc.clear_measures();
+      auto saved = warmup_cycles_done;
+      container_set::operator=(container_set{});
+      warmup_cycles_done = saved;
+      mc.set_verbosity(params.verbosity);
+      report(3) << std::endl;
+    }
+    length_cycle_used = effective_length_cycle;
+
+    // Auto-enable density_matrix measurement when any M3 measurement is active (needed for chi3 post-processing)
+    if (params.measure_M3pp_iw || params.measure_M3ph_iw || params.measure_M3pp_iw_full || params.measure_M3ph_iw_full
+        || params.measure_M3pp_tau || params.measure_M3ph_tau || params.measure_M3xph_tau)
+      params.measure_density_matrix = true;
 
     // Register all measurements
     if (params.measure_average_sign)
@@ -124,30 +294,37 @@ namespace triqs_ctint {
     if (params.measure_average_k)
       mc.add_measure(measures::average_k{params, qmc_config, &result_set()}, "perturbation order measure", /* enable_timer */ true,
                      /* report */ true);
-    if (params.measure_auto_corr_time) mc.add_measure(measures::auto_corr_time{params, qmc_config, &result_set()}, "Auto-correlation time");
+    mc.add_measure(measures::densities{params, qmc_config, &result_set()}, "densities measure"); // always active for auto-correlation time
     if (params.measure_sign_only) {
       report(3) << "You selected Sign only mode" << std::endl;
     } else {
       if (params.measure_histogram) mc.add_measure(measures::histogram{params, qmc_config, &result_set()}, "perturbation order histogram measure");
-      if (params.measure_density) mc.add_measure(measures::density{params, qmc_config, &result_set()}, "density matrix measure");
+      if (params.measure_density_matrix) mc.add_measure(measures::density_matrix{params, qmc_config, &result_set()}, "density matrix measure");
       if (params.measure_M_tau) mc.add_measure(measures::M_tau{params, qmc_config, &result_set()}, "M_tau measure");
       if (params.measure_M_iw) mc.add_measure(measures::M_iw{params, qmc_config, &result_set()}, "M_iw measure");
       if (params.measure_M4_iw) mc.add_measure(measures::M4_iw{params, qmc_config, &result_set()}, "M4_iw measure");
       if (params.measure_M4pp_iw) mc.add_measure(measures::M4pp_iw{params, qmc_config, &result_set()}, "M4pp_iw measure");
       if (params.measure_M4ph_iw) mc.add_measure(measures::M4ph_iw{params, qmc_config, &result_set()}, "M4ph_iw measure");
-      if (params.measure_M3pp_iw) mc.add_measure(measures::M3pp_iw{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_iw measure");
-      if (params.measure_M3ph_iw) mc.add_measure(measures::M3ph_iw{params, qmc_config, &result_set(), G0_shift_tau}, "M3ph_iw measure");
+      if (params.measure_M4_dlr) mc.add_measure(measures::M4_dlr{params, qmc_config, &result_set(), world}, "M4_dlr measure");
+      if (params.measure_M3pp_iw || params.measure_M3ph_iw)
+        report(3) << "Constructing DLR2D mesh (beta = " << params.beta << ", dlr_wmax = " << params.dlr_wmax << ", dlr2d_eps = " << params.dlr2d_eps.value_or(params.dlr_eps)
+                  << ") ..." << std::endl;
+      if (params.measure_M3pp_iw) mc.add_measure(measures::M3pp_iw{params, qmc_config, &result_set(), G0_shift_tau, world}, "M3pp_iw measure");
+      if (params.measure_M3ph_iw) mc.add_measure(measures::M3ph_iw{params, qmc_config, &result_set(), G0_shift_tau, world}, "M3ph_iw measure");
+      if (params.measure_M3pp_iw_full) mc.add_measure(measures::M3pp_iw_full{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_iw_full measure");
+      if (params.measure_M3ph_iw_full) mc.add_measure(measures::M3ph_iw_full{params, qmc_config, &result_set(), G0_shift_tau}, "M3ph_iw_full measure");
       if (params.measure_M3pp_tau) mc.add_measure(measures::M3pp_tau{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_tau measure");
       if (params.measure_M3ph_tau) mc.add_measure(measures::M3ph_tau{params, qmc_config, &result_set(), G0_shift_tau}, "M3ph_tau measure");
       if (params.measure_M3xph_tau) mc.add_measure(measures::M3xph_tau{params, qmc_config, &result_set(), G0_shift_tau}, "M3xph_tau measure");
       if (params.measure_chi2pp_tau) mc.add_measure(measures::chi2_tau<Chan_t::PP>{params, qmc_config, &result_set()}, "chi2pp_tau measure");
       if (params.measure_chi2ph_tau) mc.add_measure(measures::chi2_tau<Chan_t::PH>{params, qmc_config, &result_set()}, "chi2ph_tau measure");
       if (params.measure_chiAB_tau) mc.add_measure(measures::chiAB_tau{params, qmc_config, &result_set()}, "chiAB_tau measure");
+      if (params.measure_static_obs) mc.add_measure(measures::static_obs{params, qmc_config, &result_set()}, "static_obs measure");
     }
 
     // Perform QMC run and collect results
     report(3) << "\nAccumulating ..." << std::endl;
-    mc.run(params.n_cycles, params.length_cycle, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
+    mc.run(params.n_cycles, effective_length_cycle, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
     double accumulation_time_ = mc.get_accumulation_time();
     mc.collect_results(world);
     warmup_time       = mpi::all_reduce(warmup_time_, world, MPI_MAX);
@@ -155,7 +332,9 @@ namespace triqs_ctint {
 
     if (params.measure_average_sign) report(3) << "Average sign: " << average_sign << "\n";
     if (params.measure_average_k) report(3) << "Average perturbation order: " << average_k << "\n";
-    if (params.measure_auto_corr_time) report(3) << "Auto-correlation time: " << auto_corr_time << "\n";
+    report(3) << "Auto-correlation time: " << auto_corr_time << "\n";
+    report(3) << "Warmup cycles: " << warmup_cycles_done << (auto_warmup ? " (auto)" : "") << "\n";
+    report(3) << "Length cycle: " << length_cycle_used << (auto_length_cycle ? " (auto)" : "") << "\n";
 
     // Post Processing
     if (params.post_process) { post_process(params); }
@@ -214,9 +393,9 @@ namespace triqs_ctint {
       // D0 alpha label = n_h_int + sigp * n_bl * R * R + bl2 * R * R + j * R + b
       // alpha[label, 0, 0, s] = density[sigp][j,j] + delta_shift(s)
       // Averaging over s cancels the delta shift
-      std::vector<std::vector<double>> block_density(n_bl);
+      std::vector<std::vector<g_tau_scalar_t>> block_density(n_bl);
       for (int sigp : range(n_bl)) {
-        block_density[sigp].resize(R, 0.0);
+        block_density[sigp].resize(R, g_tau_scalar_t{0});
         for (int j : range(R)) {
           long label = n_h_int + sigp * n_bl * R * R + 0 * R * R + j * R + 0;
           for (int s : range(p.n_s)) block_density[sigp][j] += p.alpha(label, 0, 0, s);
@@ -256,7 +435,7 @@ namespace triqs_ctint {
       M_iw = g_iw_t{M_iw_nfft.value()}; // Direct DLR measurement (M_dyn only)
     } else if (M_tau) {
       // DLR fit of M_tau gives M_dyn only (continuous part, no equal-time delta)
-      // Cast from M_tau_target_t (possibly matrix_real_valued) to matrix_valued for DLR fit
+      // Cast from g_tau_t::target_t (possibly matrix_real_valued) to matrix_valued for DLR fit
       auto const &mt = *M_tau;
       std::vector<gf<imtime, matrix_valued>> gf_vec;
       for (int b = 0; b < mt.size(); ++b) gf_vec.emplace_back(mt[b]);
@@ -286,15 +465,30 @@ namespace triqs_ctint {
         for (auto iw : S_bl.mesh()) S_bl[iw] = G0s_bl[iw] - Gi_bl[iw] - M_h_bl;
 
       // Sigma_hartree = Sigma_alpha + M_hartree = (G0^{-1} - G0_shift^{-1}) + M_hartree
-      Sigma_hartree = make_block_vector<M_tau_scalar_t>(p.gf_struct);
+      Sigma_hartree = make_block_vector<g_tau_scalar_t>(p.gf_struct);
       for (int bl : range(p.n_blocks())) {
-        Sigma_hartree.value()[bl] = real(matrix<dcomplex>(G0_iw_inv[bl].data()(0, ellipsis()) - G0_shift_iw_inv[bl].data()(0, ellipsis())))
-                                    + M_hartree.value()[bl];
+        auto alpha_shift = matrix<dcomplex>(G0_iw_inv[bl].data()(0, ellipsis()) - G0_shift_iw_inv[bl].data()(0, ellipsis()));
+#ifdef GTAU_IS_COMPLEX
+        Sigma_hartree.value()[bl] = matrix<g_tau_scalar_t>(alpha_shift) + M_hartree.value()[bl];
+#else
+        Sigma_hartree.value()[bl] = real(alpha_shift) + M_hartree.value()[bl];
+#endif
       }
     }
 
     // --- Convert DLR quantities to regular imfreq for higher-order post-processing
-    int n_iw_pp = std::max({p.n_iw_M4 + p.n_iW_M4, p.n_iw_M3 + p.n_iW_M3, p.n_iw_chi2}) + 10;
+    int n_iw_pp = std::max({p.n_iw_M4 + p.n_iW_M4, p.n_iw_M3 + p.n_iW_M3}) + 10;
+    // DLR2D NFFT measurements may require a larger mesh to cover all DLR2D frequencies
+    if (M3pp_iw_nfft) n_iw_pp = std::max(n_iw_pp, static_cast<int>(M3pp_iw_nfft.value()(0, 0).mesh().max_n()) + 1);
+    if (M3ph_iw_nfft) n_iw_pp = std::max(n_iw_pp, static_cast<int>(M3ph_iw_nfft.value()(0, 0).mesh().max_n()) + 1);
+    // Only the one-particle tables need to cover the four external legs.
+    if (M4_dlr_nodes) {
+      auto const &nodes = *M4_dlr_nodes;
+      for (long t : range(nodes.shape(0))) {
+        int m = nodes(t, 0), n = nodes(t, 1), np = nodes(t, 2);
+        for (int q : {n, n + m, np + m, np}) n_iw_pp = std::max({n_iw_pp, q + 1, -q});
+      }
+    }
     g_reg_iw_t G0_shift_iw_reg = make_gf_imfreq(G0_shift_iw, n_iw_pp);
 
     std::optional<g_reg_iw_t> M_iw_reg;
@@ -308,76 +502,55 @@ namespace triqs_ctint {
     // Calculate M3_iw from M3_tau
     if (M3pp_tau) {
       {
-        auto iW_mesh       = mesh::imfreq{p.beta, Boson, p.n_iW_M3};
         auto iw_mesh       = mesh::imfreq{p.beta, Fermion, p.n_iw_M3};
-        auto iw_mesh_large = mesh::imfreq{p.beta, Fermion, p.n_iw_M3 + p.n_iW_M3};
-        auto M3pp_ferm_iw  = make_gf_from_fourier<0, 1>(M3pp_tau.value(), iw_mesh, iw_mesh_large);
-        auto M3pp_del_iW   = make_gf_from_fourier(M3pp_delta.value(), iW_mesh, make_zero_tail(M3pp_delta.value()));
-        M3pp_iw            = make_block2_gf(prod{iW_mesh, iw_mesh}, p.gf_struct);
+        auto M3pp_ferm_iw  = make_gf_from_fourier<0, 1>(M3pp_tau.value(), iw_mesh, iw_mesh);
+        auto M3pp_del_iW   = make_gf_from_fourier(M3pp_delta.value(), mesh::imfreq{p.beta, Boson, p.n_iW_M3}, make_zero_tail(M3pp_delta.value()));
+        M3pp_iw            = make_block2_gf(prod{iw_mesh, iw_mesh}, p.gf_struct);
 
-        // Shift from fermionic to mixed particle-particle frequency notation
-        M3pp_iw.value()(bl1_, bl2_)(iW_, iw_)(i_, j_, k_, l_)
-           << M3pp_ferm_iw(bl1_, bl2_)(iw_, iW_ - iw_)(i_, j_, k_, l_) + M3pp_del_iW(bl1_, bl2_)(iW_)(i_, j_, k_, l_);
+        // Convert to fermionic frequency notation (iw1, iw2)
+        // CAUTION! Both times should be Fourier transformed with e^{-iwt}
+        // We correct this with an overall minus sign for both frequencies
+        // The delta term depends on the bosonic transfer frequency Omega = iw1 + iw2
+        M3pp_iw.value()(bl1_, bl2_)(iw1_, iw2_)(i_, j_, k_, l_)
+           << M3pp_ferm_iw(bl1_, bl2_)(-iw1_, -iw2_)(i_, j_, k_, l_) + M3pp_del_iW(bl1_, bl2_)(-(iw1_ + iw2_))(i_, j_, k_, l_);
       }
 
-      if (M_iw_reg && density) {
-        chi2pp_conn_tau_from_M3 = chi2_conn_from_M3<Chan_t::PP>(M3pp_tau.value(), M3pp_delta.value(), M_iw_reg.value(), G0_shift_iw_reg, M_tau.value(),
-                                                                M_hartree.value(), G0_shift_tau);
-        chi2pp_tau_from_M3      = chi2_from_chi2_conn<Chan_t::PP>(chi2pp_conn_tau_from_M3.value(), G_iw_reg, density.value());
-        auto iw_mesh            = mesh::imfreq{p.beta, Boson, p.n_iw_chi2};
-        chi2pp_iw_from_M3       = make_gf_from_fourier(chi2pp_tau_from_M3.value(), iw_mesh, make_zero_tail(chi2pp_tau_from_M3.value()));
-      }
     }
     if (M3ph_tau) {
       {
-        auto iW_mesh       = mesh::imfreq{p.beta, Boson, p.n_iW_M3};
         auto iw_mesh       = mesh::imfreq{p.beta, Fermion, p.n_iw_M3};
-        auto iw_mesh_large = mesh::imfreq{p.beta, Fermion, p.n_iw_M3 + p.n_iW_M3};
-        auto M3ph_ferm_iw  = make_gf_from_fourier<0, 1>(M3ph_tau.value(), iw_mesh, iw_mesh_large);
-        auto M3ph_del_iW   = make_gf_from_fourier(M3ph_delta.value(), iW_mesh, make_zero_tail(M3ph_delta.value()));
-        M3ph_iw            = make_block2_gf(prod{iW_mesh, iw_mesh}, p.gf_struct);
+        auto M3ph_ferm_iw  = make_gf_from_fourier<0, 1>(M3ph_tau.value(), iw_mesh, iw_mesh);
+        auto M3ph_del_iW   = make_gf_from_fourier(M3ph_delta.value(), mesh::imfreq{p.beta, Boson, p.n_iW_M3}, make_zero_tail(M3ph_delta.value()));
+        M3ph_iw            = make_block2_gf(prod{iw_mesh, iw_mesh}, p.gf_struct);
 
-        // Shift from fermionic to mixed particle-hole frequency notation
-        // CAUTION! The first time should be fourier transformed with e^{-iwt}
+        // Convert to fermionic frequency notation (iw1, iw2)
+        // CAUTION! The first time should be Fourier transformed with e^{-iwt}
         // We correct this with an overall minus sign for the first frequency
-        M3ph_iw.value()(bl1_, bl2_)(iW_, iw_)(i_, j_, k_, l_)
-           << M3ph_ferm_iw(bl1_, bl2_)(-iw_, iW_ + iw_)(i_, j_, k_, l_) + M3ph_del_iW(bl1_, bl2_)(iW_)(i_, j_, k_, l_);
+        // The delta term depends on the bosonic transfer frequency Omega = iw2 - iw1
+        M3ph_iw.value()(bl1_, bl2_)(iw1_, iw2_)(i_, j_, k_, l_)
+           << M3ph_ferm_iw(bl1_, bl2_)(-iw1_, iw2_)(i_, j_, k_, l_) + M3ph_del_iW(bl1_, bl2_)(iw2_ - iw1_)(i_, j_, k_, l_);
       }
 
-      if (M_iw_reg && density) {
-        chi2ph_conn_tau_from_M3 = chi2_conn_from_M3<Chan_t::PH>(M3ph_tau.value(), M3ph_delta.value(), M_iw_reg.value(), G0_shift_iw_reg, M_tau.value(),
-                                                                M_hartree.value(), G0_shift_tau);
-        chi2ph_tau_from_M3      = chi2_from_chi2_conn<Chan_t::PH>(chi2ph_conn_tau_from_M3.value(), G_iw_reg, density.value());
-        auto iw_mesh            = mesh::imfreq{p.beta, Boson, p.n_iw_chi2};
-        chi2ph_iw_from_M3       = make_gf_from_fourier(chi2ph_tau_from_M3.value(), iw_mesh, make_zero_tail(chi2ph_tau_from_M3.value()));
-      }
     }
     if (M3xph_tau) {
       {
-        auto iw_mesh       = mesh::imfreq{p.beta, Fermion, p.n_iw_M3};
-        auto iW_mesh       = mesh::imfreq{p.beta, Boson, p.n_iW_M3};
-        auto iw_mesh_large = mesh::imfreq{p.beta, Fermion, p.n_iw_M3 + p.n_iW_M3};
-        auto M3xph_ferm_iw = make_gf_from_fourier<0, 1>(M3xph_tau.value(), iw_mesh, iw_mesh_large);
-        auto M3xph_del_iW  = make_gf_from_fourier(M3xph_delta.value(), iW_mesh, make_zero_tail(M3xph_delta.value()));
-        M3xph_iw           = make_block2_gf(mesh::prod{iW_mesh, iw_mesh}, p.gf_struct);
+        auto iw_mesh        = mesh::imfreq{p.beta, Fermion, p.n_iw_M3};
+        auto M3xph_ferm_iw  = make_gf_from_fourier<0, 1>(M3xph_tau.value(), iw_mesh, iw_mesh);
+        auto M3xph_del_iW   = make_gf_from_fourier(M3xph_delta.value(), mesh::imfreq{p.beta, Boson, p.n_iW_M3}, make_zero_tail(M3xph_delta.value()));
+        M3xph_iw            = make_block2_gf(mesh::prod{iw_mesh, iw_mesh}, p.gf_struct);
 
-        // Shift from fermionic to mixed particle-hole-cross frequency notation
-        // CAUTION! The first time should be fourier transformed with e^{-iwt}
+        // Convert to fermionic frequency notation (iw1, iw2)
+        // CAUTION! The first time should be Fourier transformed with e^{-iwt}
         // We correct this with an overall minus sign for the first frequency
-        M3xph_iw.value()(bl1_, bl2_)(iW_, iw_)(i_, j_, k_, l_)
-           << M3xph_ferm_iw(bl1_, bl2_)(iW_ + iw_, -iw_)(i_, j_, k_, l_) + M3xph_del_iW(bl1_, bl2_)(iW_)(i_, j_, k_, l_);
+        // The delta term depends on the bosonic transfer frequency Omega = iw2 - iw1
+        M3xph_iw.value()(bl1_, bl2_)(iw1_, iw2_)(i_, j_, k_, l_)
+           << M3xph_ferm_iw(bl1_, bl2_)(iw2_, -iw1_)(i_, j_, k_, l_) + M3xph_del_iW(bl1_, bl2_)(iw2_ - iw1_)(i_, j_, k_, l_);
       }
 
-      if (M_iw_reg && density) {
-        chi2xph_conn_tau_from_M3 = chi2_conn_from_M3<Chan_t::XPH>(M3xph_tau.value(), M3xph_delta.value(), M_iw_reg.value(), G0_shift_iw_reg, M_tau.value(),
-                                                                  M_hartree.value(), G0_shift_tau);
-        chi2xph_tau_from_M3      = chi2_from_chi2_conn<Chan_t::XPH>(chi2xph_conn_tau_from_M3.value(), G_iw_reg, density.value());
-        auto iw_mesh             = mesh::imfreq{p.beta, Boson, p.n_iw_chi2};
-        chi2xph_iw_from_M3       = make_gf_from_fourier(chi2xph_tau_from_M3.value(), iw_mesh, make_zero_tail(chi2xph_tau_from_M3.value()));
-      }
     }
 
     // Calculate G2_conn_iw, F_iw and G2_iw from M4_iw and M_iw (using regular imfreq quantities)
+    if (M4_dlr && M_iw_reg) post_process_M4_dlr(result_set(), *M_iw_reg, G0_shift_iw_reg, G_iw_reg);
     if (M4_iw and M_iw_reg) G2_conn_iw = G2_conn_from_M4(M4_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
     if (M4pp_iw and M_iw_reg) G2pp_conn_iw = G2pp_conn_from_M4pp(M4pp_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
     if (M4ph_iw and M_iw_reg) G2ph_conn_iw = G2ph_conn_from_M4ph(M4ph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
@@ -391,21 +564,24 @@ namespace triqs_ctint {
     if (G2ph_conn_iw and M_iw_reg) G2ph_iw = G2ph_from_G2ph_conn(G2ph_conn_iw.value(), G_iw_reg);
 
     // Calculate chi3_iw from M3_iw and M_iw (using regular imfreq quantities)
-    if (M3pp_iw and M_iw_reg and density) chi3pp_iw = chi3_from_M3<Chan_t::PP>(M3pp_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density.value(), M_hartree.value());
-    if (M3ph_iw and M_iw_reg and density) chi3ph_iw = chi3_from_M3<Chan_t::PH>(M3ph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density.value(), M_hartree.value());
-    if (M3xph_iw and M_iw_reg and density) chi3xph_iw = chi3_from_M3<Chan_t::XPH>(M3xph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density.value(), M_hartree.value());
-    if (M3pp_iw_nfft and M_iw_reg and density)
-      chi3pp_iw_nfft = chi3_from_M3<Chan_t::PP>(M3pp_iw_nfft.value(), M_iw_reg.value(), G0_shift_iw_reg, density.value(), M_hartree.value());
-    if (M3ph_iw_nfft and M_iw_reg and density)
-      chi3ph_iw_nfft = chi3_from_M3<Chan_t::PH>(M3ph_iw_nfft.value(), M_iw_reg.value(), G0_shift_iw_reg, density.value(), M_hartree.value());
+    if (M3pp_iw and M_iw_reg and density_matrix) chi3pp_iw = chi3_from_M3<Chan_t::PP>(M3pp_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3ph_iw and M_iw_reg and density_matrix) chi3ph_iw = chi3_from_M3<Chan_t::PH>(M3ph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3xph_iw and M_iw_reg and density_matrix) chi3xph_iw = chi3_from_M3<Chan_t::XPH>(M3xph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3pp_iw_nfft and M_iw_reg and density_matrix)
+      chi3pp_iw_nfft = chi3_from_M3<Chan_t::PP>(M3pp_iw_nfft.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3ph_iw_nfft and M_iw_reg and density_matrix)
+      chi3ph_iw_nfft = chi3_from_M3<Chan_t::PH>(M3ph_iw_nfft.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3pp_iw_nfft_full and M_iw_reg and density_matrix)
+      chi3pp_iw_nfft_full = chi3_from_M3<Chan_t::PP>(M3pp_iw_nfft_full.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
+    if (M3ph_iw_nfft_full and M_iw_reg and density_matrix)
+      chi3ph_iw_nfft_full = chi3_from_M3<Chan_t::PH>(M3ph_iw_nfft_full.value(), M_iw_reg.value(), G0_shift_iw_reg, density_matrix.value(), M_hartree.value());
 
-    // Calculate chi2_iw from chi2_tau
-    auto iw_mesh = mesh::imfreq{p.beta, Boson, p.n_iw_chi2};
-    if (chi2pp_tau) chi2pp_iw = make_gf_from_fourier(chi2pp_tau.value(), iw_mesh, make_zero_tail(chi2pp_tau.value()));
-    if (chi2ph_tau) chi2ph_iw = make_gf_from_fourier(chi2ph_tau.value(), iw_mesh, make_zero_tail(chi2ph_tau.value()));
+    // Calculate chi2_iw from chi2_tau via DLR
+    if (chi2pp_tau) chi2pp_iw = make_gf_dlr_imfreq(chi2pp_tau.value());
+    if (chi2ph_tau) chi2ph_iw = make_gf_dlr_imfreq(chi2ph_tau.value());
 
     // Calculate chiAB_iw from chiAB_tau
-    if (chiAB_tau) chiAB_iw = make_gf_from_fourier(chiAB_tau.value(), iw_mesh, make_zero_tail(chiAB_tau.value()));
+    if (chiAB_tau) chiAB_iw = make_gf_dlr_imfreq(chiAB_tau.value());
   }
 
 } // namespace triqs_ctint

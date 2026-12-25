@@ -4,74 +4,234 @@
 // See LICENSE in the root of this distribution for details.
 
 #include "./M3pp_iw.hpp"
+#include "./iw_simd.hpp"
+
+#include <poet/poet.hpp>
+
+#include <array>
+#include <cassert>
 
 namespace triqs_ctint::measures {
 
-  M3pp_iw::M3pp_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_)
+  namespace {
+    // One contiguous run of interleaved complex, len doubles == len/2 values:
+    //
+    //   acc[m] += c1 * a[m]                 (Diag == false)
+    //   acc[m] += c1 * a[m] - c2 * b[m]     (Diag == true)
+    //
+    // Len == 0 defers the length to the runtime argument. Widest batch first, then half, down to
+    // min_simd; whatever is narrower than the narrowest batch finishes one complex at a time. With
+    // Len > 0 every bound here is a constant, so the loops unroll and nothing branches.
+    //
+    // Only acc is restrict: that is the one fact the loop needs (nothing else touches the
+    // accumulator). a and b are read-only, and the non-diagonal calls pass the same pointer twice.
+    template <bool Diag, long Len, long Width = max_simd>
+    XSIMD_INLINE void fma_run(double *TRIQS_RESTRICT acc, const double *a, const double *b, const cplx c1, const cplx c2,
+                              const long runtime_len = 0) noexcept {
+      using batch        = vec<Width>;
+      const long len     = (Len > 0) ? Len : runtime_len;
+      const long covered = len - len % Width; // doubles this width takes; the rest drops to half
+      const batch c1r(c1.real()), c1i(c1.imag());
+      for (long start = 0; start < covered; start += Width) {
+        auto av = cfma(c1r, c1i, batch::load_unaligned(a + start), batch::load_unaligned(acc + start));
+        if constexpr (Diag) av -= cmul(batch(c2.real()), batch(c2.imag()), batch::load_unaligned(b + start));
+        av.store_unaligned(acc + start);
+      }
+
+      constexpr long tail_len = Len % Width;
+      constexpr long half     = Width / 2;
+      if constexpr (Len == 0 || tail_len != 0) {
+        if constexpr (half >= min_simd) {
+          fma_run<Diag, tail_len, half>(acc + covered, a + covered, b + covered, c1, c2, len - covered);
+        } else {
+          const long rest                  = (len - covered) / 2; // leftover complex, narrower than any batch
+          auto *const TRIQS_RESTRICT acc_c = reinterpret_cast<cplx *>(acc + covered);
+          const auto *const a_c            = reinterpret_cast<const cplx *>(a + covered);
+          const auto *const b_c            = reinterpret_cast<const cplx *>(b + covered);
+          for (long start = 0; start < rest; ++start) {
+            cplx v = c1 * a_c[start];
+            if constexpr (Diag) v -= c2 * b_c[start];
+            acc_c[start] += v;
+          }
+        }
+      }
+    }
+  } // namespace
+
+  void dlr2d_iw3pp_accumulate(const mc_weight_t sign, M3_G_t const &GM, chi3_dlr2d_iw_v_t &M3, const int bl1, const int bl2,
+                              const long bl2_size) noexcept {
+    // Dispatch once per block pair, outside the mesh sweep: inside, N and diagonal are compile-time
+    // so every accumulation loop has a known trip count and unrolls. A block size beyond max_block
+    // maps to N == 0, the runtime-length path.
+    const int n = (bl2_size <= max_block) ? static_cast<int>(bl2_size) : 0;
+    poet::dispatch(
+       [&]<int N, int Diag>() {
+         constexpr bool diagonal = static_cast<bool>(Diag);
+
+         // poet passes this lambda to the dispatch table by reference, so anything reached through a
+         // capture stays a memory load the stores to acc can appear to alias. Copy it out once here.
+         const mc_weight_t sgn = sign;
+
+         // Both terms of the diagonal update read the same operand pair, so at N == 1 they are both
+         // GM1(0,0) * GM2(0,0) and cancel exactly: the whole block pair contributes nothing. N > 1
+         // does not cancel, the two terms read different index pairs.
+         if constexpr (N == 1 && diagonal) return;
+
+         auto const &GM1     = GM[bl1];
+         auto const &GM2     = GM[bl2];
+         auto const bl1_size = GM1.target_shape()[0];
+         auto &acc_bl        = M3(bl1, bl2);
+
+         for (auto mp : acc_bl.mesh()) {
+           auto [iw1, iw2] = mp.value();
+           const auto M1a  = GM1[iw1];
+           const auto M2a  = GM2[iw2];
+           // Both terms of this update read the same operand pair.
+           auto const &M1b = M1a;
+           auto const &M2b = M2a;
+           auto acc        = acc_bl[mp];
+
+           static_assert(std::decay_t<decltype(M2a.indexmap())>::is_stride_order_Fortran(),
+                         "M2a must store its target transposed: it is read as M2a.data()[k*N + l]");
+           const cplx *const TRIQS_RESTRICT M2a_flat = M2a.data();
+           const auto *const TRIQS_RESTRICT M2a_d    = reinterpret_cast<const double *>(M2a_flat);
+
+           // Run geometry. A length of 0 means the block size is only known at run time, which is what
+           // fma_run's Len == 0 defers to its runtime argument.
+           constexpr long ct_row_len   = 2 * long{N};    // doubles in one acc row
+           constexpr long ct_plane_len = ct_row_len * N; // doubles in one acc(i,j) plane
+
+           // Off the diagonal every (i,j) reads all of M2a, so hold it in vector registers across the loops
+           // below: the plane as `tiles` widest vectors plus, when N is odd, one min_simd tail. The tile
+           // indices must be compile-time (poet::static_for) or the array spills. At N == 8 this wants 16 of
+           // the 32 zmm live and does spill, trading spill stores for not re-loading the operand on every
+           // (i,j).
+           constexpr bool hold       = N > 0 && !diagonal && worth_holding<N>;
+           constexpr long tiles      = hold ? ct_plane_len / max_simd : 0;
+           constexpr long tail_start = tiles * max_simd;
+           constexpr long tail_len   = hold ? ct_plane_len % max_simd : 0;
+           static_assert(tail_len == 0 || tail_len == min_simd, "the held plane needs a narrowest-batch tail to close an even run");
+           std::array<vec<max_simd>, tiles> M2a_full;
+           vec<min_simd> M2a_tail{};
+           poet::static_for<tiles>([&]<auto Tile>() {
+             constexpr auto start = Tile * max_simd;
+             M2a_full[Tile]       = vec<max_simd>::load_unaligned(M2a_d + start);
+           });
+           if constexpr (tail_len) M2a_tail = vec<min_simd>::load_unaligned(M2a_d + tail_start);
+
+           static_assert(std::decay_t<decltype(M1b.indexmap())>::is_stride_order_Fortran(),
+                         "M1b must store its target transposed: the column M1b(:,i) is read contiguously");
+           static_assert(std::decay_t<decltype(acc.indexmap())>::is_stride_order_C(), "acc must be C-ordered: its (i,j) planes are walked linearly");
+           assert(acc.indexmap().is_contiguous());
+
+           // The acc(i,j,:,:) planes are contiguous and consecutive, so walk them with a
+           // pointer. Re-deriving &acc(i,j,0,0) costs an nda 4-index offset plus view
+           // refcounting, which at small N dominates the arithmetic itself.
+           const long nrow            = (N > 0) ? long{N} : bl2_size; // rows in an acc(i,j) plane
+           const long plane_len       = nrow * nrow;                  // complex in one plane
+           cplx *TRIQS_RESTRICT plane = acc.data();
+           using wide                 = vec<max_simd>;
+           for (long i = 0; i < bl1_size; ++i) {
+             const cplx *const TRIQS_RESTRICT M1b_col = &M1b(0, i);
+             // The restrict-qualified bases stay outside the k loops below. Declared inside one,
+             // each iteration opens a fresh restrict scope, so clang can no longer tell that the
+             // store to acc leaves M1b(:,i) alone and re-loads plus re-swizzles it on every k.
+             const auto *const TRIQS_RESTRICT M1b_d = reinterpret_cast<const double *>(M1b_col);
+             for (long j = 0; j < bl1_size; ++j, plane += plane_len) {
+               const cplx c1                    = M1a(j, i) * sgn;
+               auto *const TRIQS_RESTRICT acc_d = reinterpret_cast<double *>(plane);
+
+               if constexpr (hold) {
+                 // plane(k,l) += c1 * M2a(l,k), the operand already sitting in registers.
+                 const wide cr(c1.real()), ci(c1.imag());
+                 poet::static_for<tiles>([&]<auto Tile>() {
+                   constexpr auto start = Tile * max_simd;
+                   cfma(cr, ci, M2a_full[Tile], wide::load_unaligned(acc_d + start)).store_unaligned(acc_d + start);
+                 });
+                 if constexpr (tail_len) {
+                   using narrow = vec<min_simd>;
+                   cfma(narrow(c1.real()), narrow(c1.imag()), M2a_tail, narrow::load_unaligned(acc_d + tail_start))
+                      .store_unaligned(acc_d + tail_start);
+                 }
+
+               } else if constexpr (diagonal) {
+                 // Row by row, so that M1b(:,i) is read once per row:
+                 //   plane(k,:) += c1 * M2a(:,k) - c2(k) * M1b(:,i)
+                 for (long k = 0; k < nrow; ++k) {
+                   const long row_start = k * 2 * nrow;
+                   fma_run<true, ct_row_len>(acc_d + row_start, M2a_d + row_start, M1b_d, c1, M2b(j, k) * sgn, 2 * nrow);
+                 }
+
+               } else {
+                 // The plane is contiguous, so its rows are one run: plane += c1 * M2a.
+                 fma_run<false, ct_plane_len>(acc_d, M2a_d, M1b_d, c1, {}, 2 * plane_len);
+               }
+             }
+           }
+         }
+       },
+       poet::dispatch_param<poet::inclusive_range<0, max_block>>{n}, poet::dispatch_param<poet::inclusive_range<0, 1>>{bl1 == bl2});
+  }
+
+  M3pp_iw::M3pp_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_, mpi::communicator comm)
      : params(params_), qmc_config(qmc_config_), buf_arrarr(params_.n_blocks()), G0_tau(std::move(G0_tau_)) {
 
-    // Construct Matsubara mesh
-    mesh::imfreq iW_mesh{params.beta, Boson, params.n_iW_M3};
-    mesh::imfreq iw_mesh{params.beta, Fermion, params.n_iw_M3};
-    mesh::prod<imfreq, imfreq> M3pp_iw_mesh{iW_mesh, iw_mesh};
+    // Construct DLR2D Matsubara mesh
+    auto M3pp_iw_mesh = params.make_dlr2d_mesh(mesh::PP, comm);
 
     // Init measurement container and capture view
     results->M3pp_iw_nfft = make_block2_gf(M3pp_iw_mesh, params.gf_struct);
     M3pp_iw_.rebind(results->M3pp_iw_nfft.value());
     M3pp_iw_() = 0;
 
-    // Initialize intermediate scattering matrix
-    mesh::imfreq iw_mesh_large{params.beta, Fermion, params.n_iw_M3 + params.n_iW_M3};
-    GM = block_gf{iw_mesh_large, params.gf_struct};
+    // Initialize intermediate scattering matrix on regular imfreq mesh (for type1 NFFT)
+    mesh::imfreq iw_mesh{params.beta, Fermion, M3pp_iw_mesh.max_n() + 1};
+    GM = block_gf{iw_mesh, params.gf_struct};
 
-    // Create nfft buffers
-    for (int b : range(params.n_blocks())) {
-      auto init_target_func = [&](int i, int j) {
-        return nfft_buf_t<1>{slice_target_to_scalar(GM[b], i, j).data(), params.nfft_buf_size, params.beta};
-      };
-      buf_arrarr(b) = array_adapter{GM[b].target_shape(), init_target_func};
+    // Create type1 nfft buffers that write to the block_gf data
+    for (auto bl : range(params.n_blocks())) {
+      buf_arrarr(bl) =
+         array_adapter{GM[bl].target_shape(), [&](int i, int j) {
+                         return nfft::buffer_t{slice_target_to_scalar(GM[bl], i, j).data(), params.nfft_buf_size, params.beta, params.nfft_tol};
+                       }};
     }
   }
 
   void M3pp_iw::accumulate(mc_weight_t sign) {
-    // Accumulate sign
     Z += sign;
 
-    // Calculate intermediate scattering matrix
+    // Reset intermediate scattering matrix
     GM() = 0;
-    for (int bl : range(params.n_blocks())) {
-      int bl_size = GM[bl].target_shape()[0];
-      for (int b_u : range(bl_size))
-        //for (auto &[c_i, cdag_j, Ginv1] : qmc_config.dets[bl1]) // FIXME c++17
-        foreach (qmc_config.dets[bl], [&](c_t const &c_i, cdag_t const &cdag_j, auto const &Ginv_ji) {
-          auto G0_bj = G0_tau[bl][closest_mesh_pt(params.beta - double(cdag_j.tau))](b_u, cdag_j.u);
-          buf_arrarr(bl)(b_u, c_i.u).push_back({params.beta - double(c_i.tau)}, G0_bj * Ginv_ji);
-        });
-    }
-    for (auto &buf_arr : buf_arrarr)
-      for (auto &buf : buf_arr) buf.flush(); // Flush remaining points from all buffers
 
-    auto [iW_mesh, iw_mesh] = M3pp_iw_(0, 0).mesh();
+    // Compute GM = G0 * M^{-1} via BLAS GEMM instead of O(k^2 * bl_size) scalar loop
+    for (int bl : range(params.n_blocks())) {
+      auto &det   = qmc_config.dets[bl];
+      int bl_size = GM[bl].target_shape()[0];
+      long k      = det.size();
+      if (k == 0) continue;
+
+      // Build Y(b, j) = G0(beta - tau_j)(b, u_j) — one G0 lookup per j instead of per (i,j)
+      auto Y = nda::matrix<dcomplex>(bl_size, k);
+      for (long j = 0; j < k; ++j) {
+        auto &[tau_j, u_j, _, _, _] = det.get_y(j);
+        auto G0_j                   = G0_tau[bl][closest_mesh_pt(params.beta - tau_j)];
+        for (int b = 0; b < bl_size; ++b) Y(b, j) = G0_j(b, u_j);
+      }
+
+      // W = Y * Ginv via BLAS GEMM: (bl_size, k) * (k, k) -> (bl_size, k)
+      auto W = Y * det.inverse_matrix();
+
+      // Push non-zero entries to NFFT buffers (skip orbital indices with zero contribution)
+      for (long i = 0; i < k; ++i) {
+        auto &[tau_i, u_i, _, _, _] = det.get_x(i);
+        for (int m : range(bl_size)) buf_arrarr(bl)(m, u_i).push_back({params.beta - tau_i}, W(m, i));
+      }
+
+      for (auto &buf : buf_arrarr(bl)) buf.flush();
+    }
 
     for (int bl1 : range(params.n_blocks()))
-      for (int bl2 : range(params.n_blocks())) {
-
-        int bl1_size    = GM[bl1].target_shape()[0];
-        int bl2_size    = GM[bl2].target_shape()[0];
-        auto const &GM1 = GM[bl1];
-        auto const &GM2 = GM[bl2];
-        auto &M3pp_iw   = M3pp_iw_(bl1, bl2);
-
-        for (auto iW : iW_mesh)
-          for (auto iw : iw_mesh)
-            for (int i : range(bl1_size))
-              for (int j : range(bl1_size))
-                for (int k : range(bl2_size))
-                  for (int l : range(bl2_size)) {
-                    M3pp_iw[iW, iw](i, j, k, l) += sign * GM1[iw.value()](j, i) * GM2[iW - iw](l, k);
-                    if (bl1 == bl2) { M3pp_iw[iW, iw](i, j, k, l) -= sign * GM1[iw.value()](l, i) * GM2[iW - iw](j, k); }
-                  }
-      }
+      for (int bl2 : range(params.n_blocks())) dlr2d_iw3pp_accumulate(sign, GM, M3pp_iw_, bl1, bl2, GM[bl2].target_shape()[0]);
   }
 
   void M3pp_iw::collect_results(mpi::communicator const &comm) {
