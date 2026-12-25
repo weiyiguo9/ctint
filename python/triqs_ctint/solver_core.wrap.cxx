@@ -203,6 +203,9 @@ static int synth_constructor_1(PyObject *self, PyObject *args, PyObject *kwargs)
   de("dlr2d_compress_grid", self_c.dlr2d_compress_grid, true);
   de("dlr2d_eps", self_c.dlr2d_eps, true);
   de("dlr3d_eps", self_c.dlr3d_eps, true);
+  de("dlr3d_symmetrize", self_c.dlr3d_symmetrize, true);
+  de("dlr3d_diagonal_niv", self_c.dlr3d_diagonal_niv, true);
+  de("dlr3d_diagonal_niw", self_c.dlr3d_diagonal_niw, true);
   de("dlr_grid_dir", self_c.dlr_grid_dir, true);
   de("measure_M4_dlr", self_c.measure_M4_dlr, true);
   de("measure_M3pp_tau", self_c.measure_M3pp_tau, true);
@@ -314,6 +317,12 @@ dlr2d_compress_grid : {par_37}, default=false
 dlr2d_eps : float or None, default=None (use dlr_eps)
 
 dlr3d_eps : float, default=1e-4
+
+dlr3d_symmetrize : bool, default=false
+
+dlr3d_diagonal_niv : int, default=0 (off; diagonal fermionic indices are in [-niv,niv))
+
+dlr3d_diagonal_niw : int, default=0 (maximum absolute bosonic transfer for added diagonal points)
 
 dlr_grid_dir : str, default="" (no disk cache)
 
@@ -527,6 +536,9 @@ static PyObject *prop_get_dict_1(PyObject *self, void *) {
   dic["dlr2d_compress_grid"]           = self_c.dlr2d_compress_grid;
   dic["dlr2d_eps"]                     = self_c.dlr2d_eps;
   dic["dlr3d_eps"]                     = self_c.dlr3d_eps;
+  dic["dlr3d_symmetrize"]               = self_c.dlr3d_symmetrize;
+  dic["dlr3d_diagonal_niv"]             = self_c.dlr3d_diagonal_niv;
+  dic["dlr3d_diagonal_niw"]             = self_c.dlr3d_diagonal_niw;
   dic["dlr_grid_dir"]                  = self_c.dlr_grid_dir;
   dic["measure_M4_dlr"]                = self_c.measure_M4_dlr;
   dic["measure_M3pp_tau"]              = self_c.measure_M3pp_tau;
@@ -595,6 +607,9 @@ constinit PyGetSetDef c2py::tp_getset<_c2py_cls_1>[] = {
    c2py::getsetdef_from_member<&_c2py_cls_1::dlr2d_compress_grid, _c2py_cls_1>("dlr2d_compress_grid", _c2py_doc_member_45),
    c2py::getsetdef_from_member<&_c2py_cls_1::dlr2d_eps, _c2py_cls_1>("dlr2d_eps", "DLR2D kernel tolerance, or None to use dlr_eps."),
    c2py::getsetdef_from_member<&_c2py_cls_1::dlr3d_eps, _c2py_cls_1>("dlr3d_eps", "DLR3D kernel tolerance."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr3d_symmetrize, _c2py_cls_1>("dlr3d_symmetrize", "Add simultaneous frequency-reversal partners to the M4 DLR measurement grid."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr3d_diagonal_niv, _c2py_cls_1>("dlr3d_diagonal_niv", "Half-open fermionic range for added PH/PP diagonal M4 points; zero disables diagonals."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr3d_diagonal_niw, _c2py_cls_1>("dlr3d_diagonal_niw", "Maximum absolute bosonic transfer for added PH/PP diagonal M4 points."),
    c2py::getsetdef_from_member<&_c2py_cls_1::dlr_grid_dir, _c2py_cls_1>("dlr_grid_dir", "Directory for reusable M3 and M4 grids; empty disables disk caching."),
    c2py::getsetdef_from_member<&_c2py_cls_1::measure_M4_dlr, _c2py_cls_1>("measure_M4_dlr", "Measure M4 on a sparse three-frequency grid."),
    c2py::getsetdef_from_member<&_c2py_cls_1::measure_M3pp_tau, _c2py_cls_1>("measure_M3pp_tau", _c2py_doc_member_46),
@@ -788,6 +803,8 @@ constinit PyGetSetDef c2py::tp_getset<_c2py_cls_2>[] = {
    c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr, _c2py_cls_2>("M4_dlr", "Sparse M4[block1][block2][node,i,j,k,l]."),
    c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_nodes, _c2py_cls_2>("M4_dlr_nodes", "Particle-hole triples (m,n,n')."),
    c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_rf, _c2py_cls_2>("M4_dlr_rf", "Dimensionless real-frequency DLR poles."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_n_basis, _c2py_cls_2>("M4_dlr_n_basis", "Number of original DLR3D basis nodes; zero in legacy archives means all stored nodes."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_symmetrize, _c2py_cls_2>("M4_dlr_symmetrize", "Whether the measured grid includes simultaneous frequency-reversal partners."),
    c2py::getsetdef_from_member<&_c2py_cls_2::G2_conn_dlr, _c2py_cls_2>("G2_conn_dlr", "Connected G2 on M4_dlr_nodes."),
    c2py::getsetdef_from_member<&_c2py_cls_2::G2_dlr, _c2py_cls_2>("G2_dlr", "Full G2 on M4_dlr_nodes."),
    c2py::getsetdef_from_member<&_c2py_cls_2::F_dlr, _c2py_cls_2>("F_dlr", "Amputated vertex on M4_dlr_nodes in the Fph_iw convention."),

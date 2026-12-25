@@ -40,6 +40,11 @@ TEST(DLR3D, SameConfigurations) {
   p.dlr2d_compress_grid = true;
   p.measure_M4ph_iw = p.measure_M4pp_iw = p.measure_M4_dlr = true;
   p.dlr3d_eps = 1e-4;
+  constexpr int diagonal_niv = 3;
+  constexpr int diagonal_niw = 1;
+  p.dlr3d_symmetrize = true;
+  p.dlr3d_diagonal_niv = diagonal_niv;
+  p.dlr3d_diagonal_niw = diagonal_niw;
   p.nfft_tol = 1e-10;
   p.n_iw_M4 = 5;
   p.n_iW_M4 = 6;
@@ -93,6 +98,15 @@ TEST(DLR3D, SameConfigurations) {
       compare(3, *s.F_dlr, *s.Fpp_iw, pp);
     }
   }
+  ASSERT_GT(s.M4_dlr_n_basis, 0);
+  EXPECT_TRUE(s.M4_dlr_symmetrize);
+  for (auto const &node : seen) EXPECT_NE(seen.count(std::array<int, 3>{-node[0], -node[1] - 1, -node[2] - 1}), 0);
+  for (int m = -diagonal_niw; m <= diagonal_niw; ++m)
+    for (int n = -diagonal_niv; n < diagonal_niv; ++n) {
+      EXPECT_NE(seen.count(std::array<int, 3>{m, n, n}), 0);
+      int np = -m - n - 1;
+      if (np >= -diagonal_niv && np < diagonal_niv) EXPECT_NE(seen.count(std::array<int, 3>{m, n, np}), 0);
+    }
   std::cout << "M4 nodes=" << nodes.shape(0) << " PH overlap=" << ph_count << " PP overlap=" << pp_count << '\n';
   EXPECT_GT(ph_count, 0);
   EXPECT_GT(pp_count, 0);
@@ -106,10 +120,19 @@ TEST(DLR3D, SameConfigurations) {
   auto restored = h5::deserialize<solver_core>(h5::serialize(s));
   EXPECT_EQ(restored.last_solve_params->dlr2d_eps, p.dlr2d_eps);
   EXPECT_EQ(restored.last_solve_params->dlr3d_eps, p.dlr3d_eps);
+  EXPECT_EQ(restored.last_solve_params->dlr3d_symmetrize, p.dlr3d_symmetrize);
+  EXPECT_EQ(restored.last_solve_params->dlr3d_diagonal_niv, p.dlr3d_diagonal_niv);
+  EXPECT_EQ(restored.last_solve_params->dlr3d_diagonal_niw, p.dlr3d_diagonal_niw);
   EXPECT_EQ(restored.last_solve_params->dlr_grid_dir, p.dlr_grid_dir);
   EXPECT_TRUE(restored.last_solve_params->measure_M4_dlr);
   EXPECT_EQ(*restored.M4_dlr_nodes, nodes);
   EXPECT_EQ(*restored.M4_dlr_rf, *s.M4_dlr_rf);
+  EXPECT_EQ(restored.M4_dlr_n_basis, s.M4_dlr_n_basis);
+  EXPECT_EQ(restored.M4_dlr_symmetrize, s.M4_dlr_symmetrize);
+  auto restored_grid = restored.m4_dlr_grid();
+  EXPECT_EQ(restored_grid.nodes, nodes);
+  EXPECT_EQ(restored_grid.basis_size(), s.M4_dlr_n_basis);
+  EXPECT_TRUE(restored_grid.symmetrize);
   EXPECT_EQ(*restored.M4_dlr, *s.M4_dlr);
   EXPECT_EQ(*restored.G2_conn_dlr, *s.G2_conn_dlr);
   EXPECT_EQ(*restored.G2_dlr, *s.G2_dlr);
@@ -130,6 +153,15 @@ TEST(DLR3D, SameConfigurations) {
   auto grid = reuse.make_dlr3d_grid(world);
   EXPECT_EQ(grid.nodes, nodes);
   EXPECT_EQ(grid.rf, *s.M4_dlr_rf);
+  reuse.dlr3d_symmetrize = false;
+  reuse.dlr3d_diagonal_niv = 0;
+  reuse.dlr3d_diagonal_niw = 0;
+  auto base_grid = reuse.make_dlr3d_grid(world);
+  EXPECT_FALSE(base_grid.symmetrize);
+  EXPECT_EQ(base_grid.basis_size(), base_grid.nodes.shape(0));
+  EXPECT_EQ(base_grid.nodes.shape(0), s.M4_dlr_n_basis);
+  for (long i = 0; i < base_grid.nodes.shape(0); ++i)
+    for (int j = 0; j < 3; ++j) EXPECT_EQ(base_grid.nodes(i, j), nodes(i, j));
   if (world.rank() == 0) {
     std::filesystem::path dir = p.dlr_grid_dir;
     for (auto file : {"M3ph.h5", "M3pp.h5", "M4.h5"}) EXPECT_TRUE(std::filesystem::remove(dir / file));

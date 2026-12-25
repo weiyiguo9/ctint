@@ -90,7 +90,7 @@ namespace triqs_ctint {
       mpi::broadcast(grid.nodes, comm);
       mpi::broadcast(grid.rf, comm);
     }
-    return grid;
+    return cppdlr2d::augment_dlr3d(std::move(grid), dlr3d_symmetrize, dlr3d_diagonal_niv, dlr3d_diagonal_niw);
   }
 
   void h5_write(h5::group h5group, std::string subgroup_name, constr_params_t const &cp) {
@@ -146,6 +146,9 @@ namespace triqs_ctint {
     h5_write(grp, "measure_M4_iw", sp.measure_M4_iw);
     h5_write(grp, "measure_M4_dlr", sp.measure_M4_dlr);
     h5_write(grp, "dlr3d_eps", sp.dlr3d_eps);
+    h5_write(grp, "dlr3d_symmetrize", sp.dlr3d_symmetrize);
+    h5_write(grp, "dlr3d_diagonal_niv", sp.dlr3d_diagonal_niv);
+    h5_write(grp, "dlr3d_diagonal_niw", sp.dlr3d_diagonal_niw);
     h5_write(grp, "dlr2d_eps", sp.dlr2d_eps);
     h5_write(grp, "dlr_grid_dir", sp.dlr_grid_dir);
     h5_write(grp, "n_iw_M4", sp.n_iw_M4);
@@ -202,6 +205,9 @@ namespace triqs_ctint {
     h5_read(grp, "measure_M4_iw", sp.measure_M4_iw);
     h5::try_read(grp, "measure_M4_dlr", sp.measure_M4_dlr);
     h5::try_read(grp, "dlr3d_eps", sp.dlr3d_eps);
+    h5::try_read(grp, "dlr3d_symmetrize", sp.dlr3d_symmetrize);
+    h5::try_read(grp, "dlr3d_diagonal_niv", sp.dlr3d_diagonal_niv);
+    h5::try_read(grp, "dlr3d_diagonal_niw", sp.dlr3d_diagonal_niw);
     h5::try_read(grp, "dlr2d_eps", sp.dlr2d_eps);
     h5::try_read(grp, "dlr_grid_dir", sp.dlr_grid_dir);
     h5_read(grp, "n_iw_M4", sp.n_iw_M4);

@@ -26,6 +26,9 @@ p.measure_M_iw = true;
 p.measure_M_tau = false;
 p.measure_M4_dlr = true;
 p.dlr3d_eps = 1e-4;
+p.dlr3d_symmetrize = true;   // also measure (-m,-n-1,-p-1)
+p.dlr3d_diagonal_niv = 80;   // n,p in [-80,80); zero disables both diagonals
+p.dlr3d_diagonal_niw = 0;    // |m| <= 0; set e.g. 2 for m=-2,...,2
 p.dlr_grid_dir = "grids/100K";  // optional; empty disables disk caching
 p.post_process = true;
 s.solve(p);
@@ -37,6 +40,11 @@ A larger cutoff or a tighter tolerance is reusable. For M3 the TRIQS mesh
 also fixes beta, channel and compression mode; for M4 the cutoff is beta
 times `dlr_wmax`. Choose a new directory for incompatible grids or when
 benchmarking a coarser grid: existing grids are not silently replaced.
+M4.h5 stores only the independent pivots. Reflections and the two direct
+lines `p=n` (crossed PH) and `p=-m-n-1` (zero PP transfer) are added without
+duplicates after loading. Both options are off by default. They do not
+change the basis size, so the same cache works for different measurement
+boxes. Use cppdlr 1.4 or newer with a single real-frequency pole at zero.
 
 For each row `t` of `M4_dlr_nodes` with integer
 indices `(m,n,p)`, `M4_dlr[block1][block2](t,i,j,k,l)` corresponds to PH
@@ -53,10 +61,36 @@ amputated with the interacting propagators. The PH legs are
 For both dense and sparse post-processing, M is interpolated as its decaying
 part plus a separate, frequency-independent Hartree matrix.
 
-The node triples, dimensionless poles (`M4_dlr_rf`) and values are saved in
-the solver archive. The companion library's `interpolation_matrix` acts on
-regular four-point correlators; handle disconnected and contact terms before
-interpolating. Neither grid tolerance specifies the Monte Carlo error.
+The archive saves the actual nodes, poles, independent prefix length and
+reflection mode. Use `s.m4_dlr_grid()`, **not** just the nodes and poles:
+extra observations must never be treated as independent pivots. For a
+connected block, pack the real and imaginary parts as separate columns.
+For example, for one orbital in each of two spin blocks:
+
+```cpp
+#include <triqs_ctint/dlr3d_shared.hpp>
+
+auto const &g = s.G2_conn_dlr.value()[0][1];
+nda::matrix<double> y(g.shape(0), 2);
+for (long i = 0; i < g.shape(0); ++i) {
+  auto z = g(i, 0, 0, 0, 0);
+  y(i, 0) = z.real();
+  y(i, 1) = z.imag();
+}
+triqs_ctint::dlr3d_shared shared{s.m4_dlr_grid(), mpi::communicator{}};
+auto fit = shared.fit(y);
+auto values = fit.evaluate(targets);  // rank-local rows (m,n,p), two real columns
+```
+
+Construct `shared` collectively on ranks with the same pivot grid. Each node
+stores one read-only LU; samples and output tiles stay private to each rank.
+Destroy it collectively before MPI finalization. Use
+`cppdlr2d::dlr3d_fit fit{s.m4_dlr_grid(), y};` instead for serial work.
+With reflection enabled, unmeasured points average the two predictions
+from the original and reflected samples, without imposing conjugation
+or orbital symmetry. Measured points use their own values. Amputate
+**after** evaluating connected G2, not before. Neither grid tolerance
+specifies the Monte Carlo error.
 Run `mpiexec -n 2 ./test/c++/m4_dlr` in a test build for a same-chain comparison.
 
 ### License

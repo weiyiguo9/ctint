@@ -5,6 +5,7 @@
 
 #pragma once
 #include "./types.hpp"
+#include <cppdlr2d/dlr3d.hpp>
 #include <optional>
 
 namespace triqs_ctint {
@@ -83,6 +84,15 @@ namespace triqs_ctint {
     std::optional<nda::array<int, 2>> M4_dlr_nodes;
     /// Dimensionless pole grid used for the multichannel interpolator.
     std::optional<nda::vector<double>> M4_dlr_rf;
+    /// Number of original DLR3D basis nodes (zero in legacy archives means all stored nodes).
+    long M4_dlr_n_basis = 0;
+    /// Whether the measured grid includes simultaneous frequency-reversal partners.
+    bool M4_dlr_symmetrize = false;
+
+    C2PY_IGNORE
+    cppdlr2d::dlr3d_grid m4_dlr_grid() const {
+      return {M4_dlr_nodes.value(), M4_dlr_rf.value(), M4_dlr_n_basis, M4_dlr_symmetrize};
+    }
 
     /// Building block for the fermion boson vertex (pp channel) in Matsubara frequencies using NFFT on DLR2D grid
     std::optional<chi3_dlr2d_iw_t> M3pp_iw_nfft;
@@ -243,6 +253,8 @@ namespace triqs_ctint {
       h5_write(grp, "M4_dlr", c.M4_dlr);
       h5_write(grp, "M4_dlr_nodes", c.M4_dlr_nodes);
       h5_write(grp, "M4_dlr_rf", c.M4_dlr_rf);
+      h5_write(grp, "M4_dlr_n_basis", c.M4_dlr_n_basis);
+      h5_write(grp, "M4_dlr_symmetrize", c.M4_dlr_symmetrize);
       h5_write(grp, "M3pp_tau", c.M3pp_tau);
       h5_write(grp, "M3ph_tau", c.M3ph_tau);
       h5_write(grp, "M3xph_tau", c.M3xph_tau);
@@ -317,6 +329,8 @@ namespace triqs_ctint {
       h5_read(grp, "M4_dlr", c.M4_dlr);
       h5_read(grp, "M4_dlr_nodes", c.M4_dlr_nodes);
       h5_read(grp, "M4_dlr_rf", c.M4_dlr_rf);
+      h5::try_read(grp, "M4_dlr_n_basis", c.M4_dlr_n_basis);
+      h5::try_read(grp, "M4_dlr_symmetrize", c.M4_dlr_symmetrize);
       h5_read(grp, "M3pp_tau", c.M3pp_tau);
       h5_read(grp, "M3ph_tau", c.M3ph_tau);
       h5::try_read(grp, "M3xph_tau", c.M3xph_tau);

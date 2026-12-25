@@ -153,6 +153,12 @@ namespace triqs_ctint {
     bool measure_M4_dlr = false;
     /// Kernel truncation for the three-frequency grid, independent of the NFFT tolerance.
     double dlr3d_eps = 1e-4;
+    /// Add simultaneous frequency-reversal partners to the M4 DLR measurement grid?
+    bool dlr3d_symmetrize = false;
+    /// Half-open fermionic range for added PH/PP diagonal M4 points; zero disables diagonals.
+    int dlr3d_diagonal_niv = 0;
+    /// Maximum absolute bosonic transfer for added PH/PP diagonal M4 points.
+    int dlr3d_diagonal_niw = 0;
     /// Number of positive bosonic Matsubara frequencies in \f$ M^{(4)} \f$.
     int n_iW_M4 = 32;
     /// Number of positive fermionic Matsubara frequencies in \f$ M^{(4)} \f$.

@@ -7,6 +7,8 @@ namespace triqs_ctint::measures {
   M4_dlr::M4_dlr(params_t const &p, qmc_config_t const &cfg, container_set *out, mpi::communicator comm)
      : params(p), config(cfg), results(*out) {
     auto grid = p.make_dlr3d_grid(comm);
+    results.M4_dlr_n_basis = grid.basis_size();
+    results.M4_dlr_symmetrize = grid.symmetrize;
     results.M4_dlr_rf = std::move(grid.rf);
     auto &nodes = results.M4_dlr_nodes.emplace(std::move(grid.nodes));
 
