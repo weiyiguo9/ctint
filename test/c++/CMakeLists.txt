@@ -6,6 +6,7 @@ endforeach()
 
 # List of all tests
 set(all_tests
+  dlr3d_shared.cpp
   m4_dlr.cpp
   plaquette.cpp
   util.cpp
@@ -20,7 +21,14 @@ foreach(test ${all_tests})
   add_executable(${test_name} ${test})
   target_link_libraries(${test_name} ${PROJECT_NAME}::${PROJECT_NAME}_c ${PROJECT_NAME}_warnings gtest_main)
   set_property(TARGET ${test_name} PROPERTY RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${test_dir})
-  add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${test_dir})
+  if(test_name STREQUAL "dlr3d_shared")
+    add_test(NAME ${test_name}
+      COMMAND ${TRIQS_MPIEXEC_EXECUTABLE} ${TRIQS_MPIEXEC_NUMPROC_FLAG} 2 ${TRIQS_MPIEXEC_PREFLAGS} $<TARGET_FILE:${test_name}> ${TRIQS_MPIEXEC_POSTFLAGS}
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${test_dir})
+    set_tests_properties(${test_name} PROPERTIES PROCESSORS 2)
+  else()
+    add_test(NAME ${test_name} COMMAND ${test_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${test_dir})
+  endif()
   # Run clang-tidy if found
   if(CLANG_TIDY_EXECUTABLE)
     set_target_properties(${test_name} PROPERTIES CXX_CLANG_TIDY "${CLANG_TIDY_EXECUTABLE}")
