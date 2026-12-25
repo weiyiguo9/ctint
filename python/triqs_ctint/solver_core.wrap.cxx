@@ -201,6 +201,10 @@ static int synth_constructor_1(PyObject *self, PyObject *args, PyObject *kwargs)
   de("n_iw_M3", self_c.n_iw_M3, true);
   de("n_iW_M3", self_c.n_iW_M3, true);
   de("dlr2d_compress_grid", self_c.dlr2d_compress_grid, true);
+  de("dlr2d_eps", self_c.dlr2d_eps, true);
+  de("dlr3d_eps", self_c.dlr3d_eps, true);
+  de("dlr_grid_dir", self_c.dlr_grid_dir, true);
+  de("measure_M4_dlr", self_c.measure_M4_dlr, true);
   de("measure_M3pp_tau", self_c.measure_M3pp_tau, true);
   de("measure_M3ph_tau", self_c.measure_M3ph_tau, true);
   de("measure_M3xph_tau", self_c.measure_M3xph_tau, true);
@@ -306,6 +310,14 @@ n_iw_M3 : {par_35}, default=64
 n_iW_M3 : {par_36}, default=32
 
 dlr2d_compress_grid : {par_37}, default=false
+
+dlr2d_eps : float or None, default=None (use dlr_eps)
+
+dlr3d_eps : float, default=1e-4
+
+dlr_grid_dir : str, default="" (no disk cache)
+
+measure_M4_dlr : bool, default=false
 
 measure_M3pp_tau : {par_38}, default=false
 
@@ -513,6 +525,10 @@ static PyObject *prop_get_dict_1(PyObject *self, void *) {
   dic["n_iw_M3"]                       = self_c.n_iw_M3;
   dic["n_iW_M3"]                       = self_c.n_iW_M3;
   dic["dlr2d_compress_grid"]           = self_c.dlr2d_compress_grid;
+  dic["dlr2d_eps"]                     = self_c.dlr2d_eps;
+  dic["dlr3d_eps"]                     = self_c.dlr3d_eps;
+  dic["dlr_grid_dir"]                  = self_c.dlr_grid_dir;
+  dic["measure_M4_dlr"]                = self_c.measure_M4_dlr;
   dic["measure_M3pp_tau"]              = self_c.measure_M3pp_tau;
   dic["measure_M3ph_tau"]              = self_c.measure_M3ph_tau;
   dic["measure_M3xph_tau"]             = self_c.measure_M3xph_tau;
@@ -577,6 +593,10 @@ constinit PyGetSetDef c2py::tp_getset<_c2py_cls_1>[] = {
    c2py::getsetdef_from_member<&_c2py_cls_1::n_iw_M3, _c2py_cls_1>("n_iw_M3", _c2py_doc_member_43),
    c2py::getsetdef_from_member<&_c2py_cls_1::n_iW_M3, _c2py_cls_1>("n_iW_M3", _c2py_doc_member_44),
    c2py::getsetdef_from_member<&_c2py_cls_1::dlr2d_compress_grid, _c2py_cls_1>("dlr2d_compress_grid", _c2py_doc_member_45),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr2d_eps, _c2py_cls_1>("dlr2d_eps", "DLR2D kernel tolerance, or None to use dlr_eps."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr3d_eps, _c2py_cls_1>("dlr3d_eps", "DLR3D kernel tolerance."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::dlr_grid_dir, _c2py_cls_1>("dlr_grid_dir", "Directory for reusable M3 and M4 grids; empty disables disk caching."),
+   c2py::getsetdef_from_member<&_c2py_cls_1::measure_M4_dlr, _c2py_cls_1>("measure_M4_dlr", "Measure M4 on a sparse three-frequency grid."),
    c2py::getsetdef_from_member<&_c2py_cls_1::measure_M3pp_tau, _c2py_cls_1>("measure_M3pp_tau", _c2py_doc_member_46),
    c2py::getsetdef_from_member<&_c2py_cls_1::measure_M3ph_tau, _c2py_cls_1>("measure_M3ph_tau", _c2py_doc_member_47),
    c2py::getsetdef_from_member<&_c2py_cls_1::measure_M3xph_tau, _c2py_cls_1>("measure_M3xph_tau", _c2py_doc_member_48),
@@ -765,6 +785,12 @@ constinit PyGetSetDef c2py::tp_getset<_c2py_cls_2>[] = {
    c2py::getsetdef_from_member<&_c2py_cls_2::M4_iw, _c2py_cls_2>("M4_iw", _c2py_doc_member_91),
    c2py::getsetdef_from_member<&_c2py_cls_2::M4pp_iw, _c2py_cls_2>("M4pp_iw", _c2py_doc_member_92),
    c2py::getsetdef_from_member<&_c2py_cls_2::M4ph_iw, _c2py_cls_2>("M4ph_iw", _c2py_doc_member_93),
+   c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr, _c2py_cls_2>("M4_dlr", "Sparse M4[block1][block2][node,i,j,k,l]."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_nodes, _c2py_cls_2>("M4_dlr_nodes", "Particle-hole triples (m,n,n')."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::M4_dlr_rf, _c2py_cls_2>("M4_dlr_rf", "Dimensionless real-frequency DLR poles."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::G2_conn_dlr, _c2py_cls_2>("G2_conn_dlr", "Connected G2 on M4_dlr_nodes."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::G2_dlr, _c2py_cls_2>("G2_dlr", "Full G2 on M4_dlr_nodes."),
+   c2py::getsetdef_from_member<&_c2py_cls_2::F_dlr, _c2py_cls_2>("F_dlr", "Amputated vertex on M4_dlr_nodes in the Fph_iw convention."),
    c2py::getsetdef_from_member<&_c2py_cls_2::M3pp_iw_nfft, _c2py_cls_2>("M3pp_iw_nfft", _c2py_doc_member_94),
    c2py::getsetdef_from_member<&_c2py_cls_2::M3ph_iw_nfft, _c2py_cls_2>("M3ph_iw_nfft", _c2py_doc_member_95),
    c2py::getsetdef_from_member<&_c2py_cls_2::M3pp_iw_nfft_full, _c2py_cls_2>("M3pp_iw_nfft_full", _c2py_doc_member_96),

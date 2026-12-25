@@ -26,7 +26,8 @@ namespace triqs_ctint::measures {
   */
   struct M3ph_iw {
 
-    M3ph_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_);
+    M3ph_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_,
+            mpi::communicator comm = MPI_COMM_SELF);
 
     // M3ph_iw needs to be uncopyable due to nfft::buffer_t
     M3ph_iw(M3ph_iw const &)            = delete;

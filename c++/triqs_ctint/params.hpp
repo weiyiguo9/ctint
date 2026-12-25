@@ -6,6 +6,8 @@
 #pragma once
 
 #include "./types.hpp"
+#include <cppdlr2d/dlr3d.hpp>
+#include <optional>
 
 namespace triqs_ctint {
 
@@ -147,6 +149,10 @@ namespace triqs_ctint {
     bool measure_M4pp_iw = false;
     /// Measure \f$ M^{(4)}_{ph}(i\omega) \f$ using NFFT?
     bool measure_M4ph_iw = false;
+    /// Measure M4 on a joint PH/PP three-frequency DLR grid (PH coordinates).
+    bool measure_M4_dlr = false;
+    /// Kernel truncation for the three-frequency grid, independent of the NFFT tolerance.
+    double dlr3d_eps = 1e-4;
     /// Number of positive bosonic Matsubara frequencies in \f$ M^{(4)} \f$.
     int n_iW_M4 = 32;
     /// Number of positive fermionic Matsubara frequencies in \f$ M^{(4)} \f$.
@@ -166,6 +172,10 @@ namespace triqs_ctint {
     int n_iW_M3 = 32;
     /// Compress the DLR2D imaginary-frequency grid?
     bool dlr2d_compress_grid = false;
+    /// Two-frequency kernel tolerance. When unset use the original single-particle dlr_eps.
+    std::optional<double> dlr2d_eps;
+    /// Optional directory for reusing M3 and M4 grids between solves.
+    std::string dlr_grid_dir;
 
     /// Measure \f$ M^{(3)}_{pp}(\tau) \f$?
     bool measure_M3pp_tau = false;
@@ -228,6 +238,9 @@ namespace triqs_ctint {
     params_t() = default;
     params_t(constr_params_t const &constr_params_, solve_params_t const &solve_params_)
        : constr_params_t(constr_params_), solve_params_t(solve_params_) {}
+
+    mesh::dlr2d_imfreq make_dlr2d_mesh(mesh::channel_enum channel, mpi::communicator comm) const;
+    cppdlr2d::dlr3d_grid make_dlr3d_grid(mpi::communicator comm) const;
   };
 
 } // namespace triqs_ctint

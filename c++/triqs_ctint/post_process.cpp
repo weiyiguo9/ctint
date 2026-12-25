@@ -4,10 +4,73 @@
 // See LICENSE in the root of this distribution for details.
 
 #include "post_process.hpp"
+#include "container_set.hpp"
 #include <triqs/gfs.hpp>
 #include <triqs/mesh.hpp>
 
 namespace triqs_ctint {
+
+  void post_process_M4_dlr(container_set &results, g_reg_iw_cv_t M, g_reg_iw_cv_t G0, g_reg_iw_cv_t G) {
+    auto const &nodes = results.M4_dlr_nodes.value();
+    auto const &M4    = results.M4_dlr.value();
+    auto &conn        = results.G2_conn_dlr.emplace(M4.size());
+    auto &full        = results.G2_dlr.emplace(M4.size());
+    auto &vertex      = results.F_dlr.emplace(M4.size());
+    double beta       = G[0].mesh().beta();
+    g_reg_iw_t Ginv   = inverse(G);
+
+    for (long a : range(G.size()))
+      for (long b : range(G.size())) {
+        auto const &raw = M4[a][b];
+        auto &c         = conn[a].emplace_back(raw.shape());
+        auto &g         = full[a].emplace_back(raw.shape());
+        auto &f         = vertex[a].emplace_back(raw.shape());
+        long na = raw.shape(1), nb = raw.shape(3);
+        nda::array<dcomplex, 4> work(na, na, nb, nb);
+        for (long t : range(nodes.shape(0))) {
+          long m = nodes(t, 0), n = nodes(t, 1), np = nodes(t, 2);
+          auto wick = [&](g_reg_iw_cv_t const &x, long i, long j, long k, long l) {
+            dcomplex value = 0;
+            if (m == 0) value += x[a][n](j, i) * x[b][np](l, k);
+            if (a == b && n == np) value -= x[a][n](l, i) * x[b][np + m](j, k);
+            return beta * value;
+          };
+
+          // Four successive leg contractions cost O(d^5) instead of O(d^8).
+          // The creation legs multiply from the right, with no conjugation.
+          auto dress = [&](auto const &src, auto dst, auto const &x) {
+            auto xi = x[a][n], xj = x[a][n + m], xk = x[b][np + m], xl = x[b][np];
+            for (auto [i, j, k, l] : work.indices()) {
+              dcomplex sum = 0;
+              for (long u : range(na)) sum += src(u, j, k, l) * xi(u, i);
+              work(i, j, k, l) = sum;
+            }
+            for (auto [i, j, k, l] : work.indices()) {
+              dcomplex sum = 0;
+              for (long u : range(na)) sum += xj(j, u) * work(i, u, k, l);
+              dst(i, j, k, l) = sum;
+            }
+            for (auto [i, j, k, l] : work.indices()) {
+              dcomplex sum = 0;
+              for (long u : range(nb)) sum += dst(i, j, u, l) * xk(u, k);
+              work(i, j, k, l) = sum;
+            }
+            for (auto [i, j, k, l] : work.indices()) {
+              dcomplex sum = 0;
+              for (long u : range(nb)) sum += xl(l, u) * work(i, j, k, u);
+              dst(i, j, k, l) = sum;
+            }
+          };
+
+          // Reuse the full G2 output for the connected part of M4.
+          auto gt = g(t, ellipsis()), ct = c(t, ellipsis());
+          for (auto [i, j, k, l] : work.indices()) gt(i, j, k, l) = raw(t, i, j, k, l) - wick(M, i, j, k, l);
+          dress(gt, ct, G0);
+          dress(ct, f(t, ellipsis()), Ginv);
+          for (auto [i, j, k, l] : work.indices()) gt(i, j, k, l) = ct(i, j, k, l) + wick(G, i, j, k, l);
+        }
+      }
+  }
 
   chi4_iw_t G2_conn_from_M4(chi4_iw_t::const_view_type M4_iw, g_reg_iw_t::const_view_type M_iw, g_reg_iw_t::const_view_type G0_iw) {
 

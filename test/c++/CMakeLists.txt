@@ -6,6 +6,7 @@ endforeach()
 
 # List of all tests
 set(all_tests
+  m4_dlr.cpp
   plaquette.cpp
   util.cpp
   gf_real_imag.cpp

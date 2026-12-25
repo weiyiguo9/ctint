@@ -138,6 +138,9 @@ namespace triqs_ctint {
   /// Container type of two-particle Green and Vertex functions in Matsubara frequencies
   using chi4_iw_t = block2_gf<prod<imfreq, imfreq, imfreq>, tensor_valued<4>>;
 
+  /// Four-point tensors on a common list of PH triples: [a][b](t,i,j,k,l).
+  using chi4_dlr_t = std::vector<std::vector<nda::array<dcomplex, 5>>>;
+
   /// A view to a chi4_iw_t
   using chi4_iw_v_t = chi4_iw_t::view_type;
 

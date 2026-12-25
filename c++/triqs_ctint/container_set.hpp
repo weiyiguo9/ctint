@@ -77,6 +77,13 @@ namespace triqs_ctint {
     /// Building block for the full vertex function (ph channel) measured directly in Matsubara frequencies using NFFT
     std::optional<chi4_iw_t> M4ph_iw;
 
+    /// Sparse M4[block1][block2](node,i,j,k,l), with the same normalization as M4ph_iw.
+    std::optional<chi4_dlr_t> M4_dlr;
+    /// Rows (m,n,n') in PH notation. PP transfer is m+n+n'+1.
+    std::optional<nda::array<int, 2>> M4_dlr_nodes;
+    /// Dimensionless pole grid used for the multichannel interpolator.
+    std::optional<nda::vector<double>> M4_dlr_rf;
+
     /// Building block for the fermion boson vertex (pp channel) in Matsubara frequencies using NFFT on DLR2D grid
     std::optional<chi3_dlr2d_iw_t> M3pp_iw_nfft;
 
@@ -172,6 +179,13 @@ namespace triqs_ctint {
     /// The two-particle Green function (ph channel)
     std::optional<chi4_iw_t> G2ph_iw;
 
+    /// Connected two-particle Green function on M4_dlr_nodes.
+    std::optional<chi4_dlr_t> G2_conn_dlr;
+    /// Full two-particle Green function, including both Wick products.
+    std::optional<chi4_dlr_t> G2_dlr;
+    /// Amputated vertex on M4_dlr_nodes, in the Fph_iw convention.
+    std::optional<chi4_dlr_t> F_dlr;
+
     /// The equal time correlator $\chi_2$ in the particle-particle channel in Matsubara frequencies
     std::optional<chi2_iw_t> chi2pp_iw;
 
@@ -226,6 +240,9 @@ namespace triqs_ctint {
       h5_write(grp, "M4_iw", c.M4_iw);
       h5_write(grp, "M4pp_iw", c.M4pp_iw);
       h5_write(grp, "M4ph_iw", c.M4ph_iw);
+      h5_write(grp, "M4_dlr", c.M4_dlr);
+      h5_write(grp, "M4_dlr_nodes", c.M4_dlr_nodes);
+      h5_write(grp, "M4_dlr_rf", c.M4_dlr_rf);
       h5_write(grp, "M3pp_tau", c.M3pp_tau);
       h5_write(grp, "M3ph_tau", c.M3ph_tau);
       h5_write(grp, "M3xph_tau", c.M3xph_tau);
@@ -257,6 +274,9 @@ namespace triqs_ctint {
       h5_write(grp, "G2_conn_iw", c.G2_conn_iw);
       h5_write(grp, "G2pp_conn_iw", c.G2pp_conn_iw);
       h5_write(grp, "G2ph_conn_iw", c.G2ph_conn_iw);
+      h5_write(grp, "G2_conn_dlr", c.G2_conn_dlr);
+      h5_write(grp, "G2_dlr", c.G2_dlr);
+      h5_write(grp, "F_dlr", c.F_dlr);
       h5_write(grp, "chi2pp_iw", c.chi2pp_iw);
       h5_write(grp, "chi2ph_iw", c.chi2ph_iw);
       h5_write(grp, "chiAB_iw", c.chiAB_iw);
@@ -294,6 +314,9 @@ namespace triqs_ctint {
       h5_read(grp, "M4_iw", c.M4_iw);
       h5_read(grp, "M4pp_iw", c.M4pp_iw);
       h5_read(grp, "M4ph_iw", c.M4ph_iw);
+      h5_read(grp, "M4_dlr", c.M4_dlr);
+      h5_read(grp, "M4_dlr_nodes", c.M4_dlr_nodes);
+      h5_read(grp, "M4_dlr_rf", c.M4_dlr_rf);
       h5_read(grp, "M3pp_tau", c.M3pp_tau);
       h5_read(grp, "M3ph_tau", c.M3ph_tau);
       h5::try_read(grp, "M3xph_tau", c.M3xph_tau);
@@ -325,6 +348,9 @@ namespace triqs_ctint {
       h5_read(grp, "G2_conn_iw", c.G2_conn_iw);
       h5_read(grp, "G2pp_conn_iw", c.G2pp_conn_iw);
       h5_read(grp, "G2ph_conn_iw", c.G2ph_conn_iw);
+      h5_read(grp, "G2_conn_dlr", c.G2_conn_dlr);
+      h5_read(grp, "G2_dlr", c.G2_dlr);
+      h5_read(grp, "F_dlr", c.F_dlr);
       h5_read(grp, "chi2pp_iw", c.chi2pp_iw);
       h5_read(grp, "chi2ph_iw", c.chi2ph_iw);
       h5_read(grp, "chiAB_iw", c.chiAB_iw);

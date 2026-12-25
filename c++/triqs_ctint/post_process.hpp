@@ -11,6 +11,11 @@ namespace triqs_ctint {
 
   using triqs::operators::bilinear_type;
 
+  struct container_set;
+
+  /// Complete G2_conn_dlr, G2_dlr and F_dlr on the measured M4 triples.
+  void post_process_M4_dlr(container_set &results, g_reg_iw_cv_t M, g_reg_iw_cv_t G0, g_reg_iw_cv_t G);
+
   /// Calculate the connected part of the two-particle Green function from M4_iw and M_iw
   chi4_iw_t G2_conn_from_M4(chi4_iw_t::const_view_type M4_iw, g_reg_iw_cv_t M_iw, g_reg_iw_cv_t G0_iw);
   /// Calculate the connected part of the two-particle Green function from M4pp_iw and M_iw

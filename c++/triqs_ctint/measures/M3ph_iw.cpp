@@ -4,6 +4,7 @@
 // See LICENSE in the root of this distribution for details.
 
 #include "./M3ph_iw.hpp"
+#include "./scattering.hpp"
 #include "./iw_simd.hpp"
 
 #include <poet/poet.hpp>
@@ -170,11 +171,11 @@ namespace triqs_ctint::measures {
        poet::dispatch_param<poet::inclusive_range<0, max_block>>{n}, poet::dispatch_param<poet::inclusive_range<0, 1>>{bl1 == bl2});
   }
 
-  M3ph_iw::M3ph_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_)
+  M3ph_iw::M3ph_iw(params_t const &params_, qmc_config_t const &qmc_config_, container_set *results, g_tau_cv_t G0_tau_, mpi::communicator comm)
      : params(params_), qmc_config(qmc_config_), buf_arrarr_GM(params_.n_blocks()), buf_arrarr_MG(params_.n_blocks()), G0_tau(std::move(G0_tau_)) {
 
     // Construct DLR2D Matsubara mesh
-    mesh::dlr2d_imfreq M3ph_iw_mesh{params.beta, params.dlr_wmax, params.dlr_eps, mesh::PH, params.dlr2d_compress_grid};
+    auto M3ph_iw_mesh = params.make_dlr2d_mesh(mesh::PH, comm);
 
     // Init measurement container and capture view
     results->M3ph_iw_nfft = make_block2_gf(M3ph_iw_mesh, params.gf_struct);
@@ -242,18 +243,7 @@ namespace triqs_ctint::measures {
 
       auto Ginv = det.inverse_matrix();
 
-      // M on DLR2D mesh via factored product-grid DFT
-      std::vector<double> x(k), y(k);
-      std::vector<int> u_x(k), u_y(k);
-      for (long j = 0; j < k; ++j) {
-        x[j]   = double(det.get_y(j).tau);
-        u_x[j] = det.get_y(j).u;
-      }
-      for (long i = 0; i < k; ++i) {
-        y[i]   = params.beta - double(det.get_x(i).tau);
-        u_y[i] = det.get_x(i).u;
-      }
-      M_bufs[bl].push_product(x.data(), u_x.data(), k, y.data(), u_y.data(), k, nda::matrix<dcomplex>(-Ginv));
+      add_scattering_matrix(M_bufs[bl], det, Ginv, params.beta);
 
       // Build X(a, i) = G0(tau_i)(u_i, a) and Y(b, j) = -G0(beta - tau_j)(b, u_j)
       auto X = nda::matrix<dcomplex>(bl_size, k);

@@ -305,11 +305,12 @@ namespace triqs_ctint {
       if (params.measure_M4_iw) mc.add_measure(measures::M4_iw{params, qmc_config, &result_set()}, "M4_iw measure");
       if (params.measure_M4pp_iw) mc.add_measure(measures::M4pp_iw{params, qmc_config, &result_set()}, "M4pp_iw measure");
       if (params.measure_M4ph_iw) mc.add_measure(measures::M4ph_iw{params, qmc_config, &result_set()}, "M4ph_iw measure");
-      if (params.measure_M3pp_iw || params.measure_M3ph_iw || params.measure_M3pp_iw_full || params.measure_M3ph_iw_full)
-        report(3) << "Constructing DLR2D mesh (beta = " << params.beta << ", dlr_wmax = " << params.dlr_wmax << ", dlr_eps = " << params.dlr_eps
+      if (params.measure_M4_dlr) mc.add_measure(measures::M4_dlr{params, qmc_config, &result_set(), world}, "M4_dlr measure");
+      if (params.measure_M3pp_iw || params.measure_M3ph_iw)
+        report(3) << "Constructing DLR2D mesh (beta = " << params.beta << ", dlr_wmax = " << params.dlr_wmax << ", dlr2d_eps = " << params.dlr2d_eps.value_or(params.dlr_eps)
                   << ") ..." << std::endl;
-      if (params.measure_M3pp_iw) mc.add_measure(measures::M3pp_iw{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_iw measure");
-      if (params.measure_M3ph_iw) mc.add_measure(measures::M3ph_iw{params, qmc_config, &result_set(), G0_shift_tau}, "M3ph_iw measure");
+      if (params.measure_M3pp_iw) mc.add_measure(measures::M3pp_iw{params, qmc_config, &result_set(), G0_shift_tau, world}, "M3pp_iw measure");
+      if (params.measure_M3ph_iw) mc.add_measure(measures::M3ph_iw{params, qmc_config, &result_set(), G0_shift_tau, world}, "M3ph_iw measure");
       if (params.measure_M3pp_iw_full) mc.add_measure(measures::M3pp_iw_full{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_iw_full measure");
       if (params.measure_M3ph_iw_full) mc.add_measure(measures::M3ph_iw_full{params, qmc_config, &result_set(), G0_shift_tau}, "M3ph_iw_full measure");
       if (params.measure_M3pp_tau) mc.add_measure(measures::M3pp_tau{params, qmc_config, &result_set(), G0_shift_tau}, "M3pp_tau measure");
@@ -443,12 +444,11 @@ namespace triqs_ctint {
       M_iw            = g_iw_t{make_gf_dlr_imfreq(M_dlr)};
     }
 
-    // Helper: build M_full = M_dyn + M_hartree (add constant Hartree term to each DLR point)
-    auto make_M_full = [&]() {
-      g_iw_t M_full = M_iw.value();
+    // The frequency-independent term is not a decaying DLR function. Add it
+    // on the target mesh, after any interpolation of M_dyn.
+    auto add_hartree = [&](auto &M_full) {
       for (auto [M_bl, M_h_bl] : zip(M_full, M_hartree.value()))
         for (long d = 0; d < M_bl.mesh().size(); ++d) M_bl.data()(d, ellipsis()) += M_h_bl;
-      return M_full;
     };
 
     // --- Calculate G_iw and Sigma decomposition from M_iw
@@ -457,7 +457,8 @@ namespace triqs_ctint {
       G_iw         = G0_shift_iw;
       Sigma_dyn_iw = G0_shift_iw;
 
-      auto M_full = make_M_full();
+      auto M_full = M_iw.value();
+      add_hartree(M_full);
 
       // G_iw = G0_shift + G0_shift * M_full * G0_shift (Dyson equation at DLR points)
       for (auto [G_bl, G0_bl, M_bl] : zip(G_iw, G0_shift_iw, M_full))
@@ -486,10 +487,21 @@ namespace triqs_ctint {
     // DLR2D NFFT measurements may require a larger mesh to cover all DLR2D frequencies
     if (M3pp_iw_nfft) n_iw_pp = std::max(n_iw_pp, static_cast<int>(M3pp_iw_nfft.value()(0, 0).mesh().max_n()) + 1);
     if (M3ph_iw_nfft) n_iw_pp = std::max(n_iw_pp, static_cast<int>(M3ph_iw_nfft.value()(0, 0).mesh().max_n()) + 1);
+    // Only the one-particle tables need to cover the four external legs.
+    if (M4_dlr_nodes) {
+      auto const &nodes = *M4_dlr_nodes;
+      for (long t : range(nodes.shape(0))) {
+        int m = nodes(t, 0), n = nodes(t, 1), np = nodes(t, 2);
+        for (int q : {n, n + m, np + m, np}) n_iw_pp = std::max({n_iw_pp, q + 1, -q});
+      }
+    }
     g_reg_iw_t G0_shift_iw_reg = make_gf_imfreq(G0_shift_iw, n_iw_pp);
 
     std::optional<g_reg_iw_t> M_iw_reg;
-    if (M_iw) M_iw_reg = make_gf_imfreq(make_M_full(), n_iw_pp);
+    if (M_iw) {
+      M_iw_reg = make_gf_imfreq(*M_iw, n_iw_pp);
+      add_hartree(*M_iw_reg);
+    }
     g_reg_iw_t G_iw_reg = make_gf_imfreq(G_iw, n_iw_pp);
 
     // Calculate M3_iw from M3_tau
@@ -543,6 +555,7 @@ namespace triqs_ctint {
     }
 
     // Calculate G2_conn_iw, F_iw and G2_iw from M4_iw and M_iw (using regular imfreq quantities)
+    if (M4_dlr && M_iw_reg) post_process_M4_dlr(result_set(), *M_iw_reg, G0_shift_iw_reg, G_iw_reg);
     if (M4_iw and M_iw_reg) G2_conn_iw = G2_conn_from_M4(M4_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
     if (M4pp_iw and M_iw_reg) G2pp_conn_iw = G2pp_conn_from_M4pp(M4pp_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
     if (M4ph_iw and M_iw_reg) G2ph_conn_iw = G2ph_conn_from_M4ph(M4ph_iw.value(), M_iw_reg.value(), G0_shift_iw_reg);
