@@ -188,7 +188,12 @@ namespace triqs_ctint {
       mc.add_measure(measures::average_sign{params, qmc_config, &result_set()}, "sign measure", /* enable_timer */ true, /* report */ true);
       mc.add_measure(measures::average_k{params, qmc_config, &result_set()}, "perturbation order measure", /* enable_timer */ true, /* report */ true);
       // Fixed warmup: user-specified number of cycles
-      mc.run(params.n_warmup_cycles, warmup_cycle_length, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
+      auto warm = mc.get_run_params();
+      warm.comm = world;
+      warm.ncycles = params.n_warmup_cycles;
+      warm.cycle_length = warmup_cycle_length;
+      warm.continue_after_ncycles_done = false;
+      mc.run(warm);
       mc.clear_measures();
     }
     auto warmup_cycles_done_ = mc.get_current_cycle_number();
@@ -324,7 +329,12 @@ namespace triqs_ctint {
 
     // Perform QMC run and collect results
     report(3) << "\nAccumulating ..." << std::endl;
-    mc.run(params.n_cycles, effective_length_cycle, triqs::utility::clock_callback(params.max_time), /* do_measure */ true);
+    auto production = mc.get_run_params();
+    production.comm = world;
+    production.ncycles = params.n_cycles;
+    production.cycle_length = effective_length_cycle;
+    production.continue_after_ncycles_done = false;
+    mc.run(production);
     double accumulation_time_ = mc.get_accumulation_time();
     mc.collect_results(world);
     warmup_time       = mpi::all_reduce(warmup_time_, world, MPI_MAX);

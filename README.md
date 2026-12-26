@@ -34,8 +34,15 @@ p.post_process = true;
 s.solve(p);
 ```
 
-Only MPI rank zero builds or loads the grids. In a named directory it creates
-`M3ph.h5`, `M3pp.h5` and `M4.h5` as needed, without hashing the solve parameters.
+On `wg_dev_production`, each MPI rank runs its own chain on `MPI_COMM_SELF`.
+Fixed warm-up and measurement runs stop at the requested cycle counts, not
+at `max_time`. Use a distinct seed and output file per chain, and pool the
+sign-weighted sums across chains before subtracting disconnected terms.
+
+Each rank builds or loads its own grids. Precompute shared cache files before
+launching multiple ranks, or use separate directories to avoid concurrent
+writes. The cache uses `M3ph.h5`, `M3pp.h5` and `M4.h5` as needed, without
+hashing the solve parameters.
 A larger cutoff or a tighter tolerance is reusable. For M3 the TRIQS mesh
 also fixes beta, channel and compression mode; for M4 the cutoff is beta
 times `dlr_wmax`. Choose a new directory for incompatible grids or when

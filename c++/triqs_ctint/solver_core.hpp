@@ -65,7 +65,7 @@ namespace triqs_ctint {
 
     private:
     // Mpi Communicator
-    mpi::communicator world;
+    mpi::communicator world{MPI_COMM_SELF};
 
     // Return reference to container_set
     container_set &result_set() { return static_cast<container_set &>(*this); }
